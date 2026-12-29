@@ -266,7 +266,7 @@ class STTService:
         segments, info = self._model.transcribe(
             waveform,
             language=language,
-            beam_size=5,
+            beam_size=3,
             vad_filter=True,
             vad_parameters={"min_silence_duration_ms": 500},
         )

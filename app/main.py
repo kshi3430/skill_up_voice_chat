@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncGenerator, Literal
 
@@ -33,7 +35,22 @@ SSE_HEADERS = {
     "X-Accel-Buffering": "no",
 }
 
-app = FastAPI(title="Voice Agent Demo", version="0.3.0")
+def _preload_stt_background() -> None:
+    try:
+        stt_service.ensure_loaded()
+        logger.info("STT model auto-preloaded on startup.")
+    except Exception as exc:
+        logger.warning("STT startup preload failed (will retry on request): %s", exc)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    # 서버 기동 응답을 막지 않으면서 첫 요청 대기 시간을 줄이기 위해 백그라운드에서 STT 모델을 미리 로드
+    threading.Thread(target=_preload_stt_background, daemon=True).start()
+    yield
+
+
+app = FastAPI(title="Voice Agent Demo", version="0.3.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
