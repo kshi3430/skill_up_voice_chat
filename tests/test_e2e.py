@@ -311,6 +311,23 @@ async def run_all_tests() -> None:
             assert r_chat_fail.status_code == 503
             print("[PASS] 8. Ollama 장애 시 STT transcript 보존 및 에러 분리")
 
+        # 8-2. /api/llm/pull 엔드포인트 검증
+        async def fake_start_pull() -> dict[str, Any]:
+            return {
+                "already_installed": False,
+                "pulling": True,
+                "pull_status": "downloading",
+                "pull_percent": 25,
+                "pull_error": None,
+            }
+
+        with patch.object(llm_service, "start_pull_configured_model", side_effect=fake_start_pull):
+            r_pull = await client.post("/api/llm/pull")
+            assert r_pull.status_code == 200
+            assert r_pull.json()["pulling"] is True
+            assert r_pull.json()["pull_percent"] == 25
+            print("[PASS] 8-2. /api/llm/pull 백그라운드 모델 설치 API 검증")
+
     # 9. CUDA 추론 실패(cublas/cudnn DLL 누락) 시 CPU int8 자동 폴백 테스트
     if is_real_korean_speech:
         fallback_stt = STTService()

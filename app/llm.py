@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import time
 from dataclasses import dataclass
@@ -37,6 +39,72 @@ def _is_model_matched(target: str, installed_names: list[str]) -> bool:
 class LLMService:
     """Ollama HTTP API 기반 대화 서비스."""
 
+    def __init__(self) -> None:
+        self._pull_task: asyncio.Task[None] | None = None
+        self._pulling: bool = False
+        self._pull_status: str | None = None
+        self._pull_percent: int | None = None
+        self._pull_error: str | None = None
+
+    def pull_state(self) -> dict[str, Any]:
+        return {
+            "pulling": self._pulling,
+            "pull_status": self._pull_status,
+            "pull_percent": self._pull_percent,
+            "pull_error": self._pull_error,
+        }
+
+    async def start_pull_configured_model(self) -> dict[str, Any]:
+        """서버에 설정된 OLLAMA_MODEL만 백그라운드로 다운로드 (임의 외부 모델명 입력 차단)."""
+        health = await self.check_health()
+        if not health["reachable"]:
+            raise LLMServiceError("Ollama 서버에 연결할 수 없습니다. Ollama가 실행 중인지 확인해 주세요.")
+        if health["model_available"]:
+            return {"already_installed": True, **self.pull_state()}
+        if self._pulling and self._pull_task and not self._pull_task.done():
+            return {"already_installed": False, **self.pull_state()}
+
+        self._pulling = True
+        self._pull_status = f"'{settings.ollama_model}' 다운로드 준비 중..."
+        self._pull_percent = 0
+        self._pull_error = None
+        self._pull_task = asyncio.create_task(self._run_pull())
+        return {"already_installed": False, **self.pull_state()}
+
+    async def _run_pull(self) -> None:
+        url = f"{settings.ollama_base_url}/api/pull"
+        payload = {"model": settings.ollama_model, "stream": True}
+        try:
+            timeout = httpx.Timeout(connect=10.0, read=600.0, write=30.0, pool=10.0)
+            async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
+                async with client.stream("POST", url, json=payload) as resp:
+                    resp.raise_for_status()
+                    async for line in resp.aiter_lines():
+                        if not line.strip():
+                            continue
+                        try:
+                            chunk = json.loads(line)
+                        except ValueError:
+                            continue
+                        if chunk.get("error"):
+                            raise LLMServiceError(str(chunk["error"]))
+                        status_text = chunk.get("status")
+                        if isinstance(status_text, str) and status_text:
+                            self._pull_status = status_text
+                        total = chunk.get("total")
+                        completed = chunk.get("completed")
+                        if isinstance(total, (int, float)) and total > 0 and isinstance(completed, (int, float)):
+                            self._pull_percent = min(100, int((completed / total) * 100))
+            self._pull_status = "completed"
+            self._pull_percent = 100
+            self._pull_error = None
+            logger.info("Finished pulling Ollama model=%s", settings.ollama_model)
+        except Exception as exc:
+            logger.exception("Failed to pull Ollama model=%s", settings.ollama_model)
+            self._pull_error = f"모델 다운로드 실패: {exc}"
+        finally:
+            self._pulling = False
+
     async def check_health(self) -> dict[str, Any]:
         url = f"{settings.ollama_base_url}/api/tags"
         try:
@@ -53,6 +121,7 @@ class LLMService:
                 "model_available": target_ready,
                 "installed_models": models,
                 "error": None,
+                **self.pull_state(),
             }
         except Exception as exc:
             return {
@@ -61,6 +130,7 @@ class LLMService:
                 "model_available": False,
                 "installed_models": [],
                 "error": f"Ollama에 연결할 수 없습니다: {type(exc).__name__}",
+                **self.pull_state(),
             }
 
     async def chat(self, history: list[dict[str, str]]) -> ChatResult:

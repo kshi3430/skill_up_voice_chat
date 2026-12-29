@@ -88,6 +88,15 @@ async def preload_stt() -> dict:
     return {"status": "ok", "stt": stt_service.status()}
 
 
+@app.post("/api/llm/pull")
+async def pull_llm() -> dict:
+    try:
+        state = await llm_service.start_pull_configured_model()
+    except LLMServiceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {"status": "ok", "model": settings.ollama_model, **state}
+
+
 @app.post("/api/chat")
 async def chat(req: ChatRequest) -> dict:
     history = [m.model_dump() for m in req.messages]

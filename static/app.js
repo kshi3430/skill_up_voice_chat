@@ -4,6 +4,7 @@
   const statusBanner = document.getElementById("statusBanner");
   const sttBadge = document.getElementById("sttBadge");
   const llmBadge = document.getElementById("llmBadge");
+  const pullLlmBtn = document.getElementById("pullLlmBtn");
   const preloadBtn = document.getElementById("preloadBtn");
   const clearBtn = document.getElementById("clearBtn");
   const micBtn = document.getElementById("micBtn");
@@ -22,6 +23,7 @@
   let isRecording = false;
   let isBusy = false;
   let sttLoaded = false;
+  let pullPollTimer = null;
   let activeAbortController = null;
   let mediaRecorder = null;
   let mediaStream = null;
@@ -373,12 +375,38 @@
       if (data.llm.reachable && data.llm.model_available) {
         llmBadge.className = "status-badge ok";
         llmBadge.textContent = `LLM 준비됨 (${data.llm.model})`;
+        pullLlmBtn.classList.add("hidden");
+        if (pullPollTimer) {
+          clearInterval(pullPollTimer);
+          pullPollTimer = null;
+          setBanner(`'${data.llm.model}' 모델 설치가 완료되었습니다. 이제 대화할 수 있습니다!`);
+        }
+      } else if (data.llm.pulling) {
+        const pct = typeof data.llm.pull_percent === "number" ? ` ${data.llm.pull_percent}%` : "";
+        llmBadge.className = "status-badge warn";
+        llmBadge.textContent = `LLM 설치 중${pct}`;
+        pullLlmBtn.classList.remove("hidden");
+        pullLlmBtn.disabled = true;
+        pullLlmBtn.textContent = `설치 중${pct}`;
+        setBanner(`Ollama 모델(${data.llm.model}) 다운로드 중${pct}: ${data.llm.pull_status || ""}`);
+        ensurePullPolling();
       } else if (data.llm.reachable) {
         llmBadge.className = "status-badge warn";
         llmBadge.textContent = `모델 미설치 (${data.llm.model})`;
+        pullLlmBtn.classList.remove("hidden");
+        pullLlmBtn.disabled = isBusy;
+        pullLlmBtn.textContent = "LLM 모델 설치";
+        if (pullPollTimer) {
+          clearInterval(pullPollTimer);
+          pullPollTimer = null;
+          if (data.llm.pull_error) {
+            setBanner(data.llm.pull_error, true);
+          }
+        }
       } else {
         llmBadge.className = "status-badge error";
         llmBadge.textContent = "Ollama 미연결";
+        pullLlmBtn.classList.add("hidden");
       }
     } catch {
       sttBadge.className = "status-badge error";
@@ -399,6 +427,35 @@
   textForm.addEventListener("submit", (e) => {
     e.preventDefault();
     sendTextMessage(textInput.value);
+  });
+
+  function ensurePullPolling() {
+    if (pullPollTimer) return;
+    pullPollTimer = setInterval(() => {
+      refreshHealth();
+    }, 2500);
+  }
+
+  pullLlmBtn.addEventListener("click", async () => {
+    if (isBusy || isRecording) return;
+    pullLlmBtn.disabled = true;
+    setBanner("Ollama 대화 모델 다운로드를 시작합니다...");
+    try {
+      const res = await fetch("/api/llm/pull", { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || "모델 다운로드 요청 실패");
+      }
+      if (data.already_installed) {
+        setBanner("모델이 이미 설치되어 있습니다.");
+      } else {
+        ensurePullPolling();
+      }
+      await refreshHealth();
+    } catch (err) {
+      pullLlmBtn.disabled = false;
+      setBanner(err.message || "모델 다운로드 시작에 실패했습니다.", true);
+    }
   });
 
   preloadBtn.addEventListener("click", async () => {
