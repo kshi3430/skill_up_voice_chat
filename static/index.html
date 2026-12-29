@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>음성 AI 대화 시연</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="app-header">
+      <div class="brand">
+        <div class="brand-dot" aria-hidden="true"></div>
+        <div>
+          <h1>음성 AI 대화</h1>
+          <p class="subtitle">Whisper STT + Local LLM</p>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <div class="status-group" aria-live="polite">
+          <span id="sttBadge" class="status-badge pending" title="음성인식 모델 상태">STT 확인 중</span>
+          <span id="llmBadge" class="status-badge pending" title="대화 모델 상태">LLM 확인 중</span>
+        </div>
+        <button id="preloadBtn" class="ghost-btn" type="button" title="첫 음성인식 지연 줄이기">모델 미리 로드</button>
+        <button id="clearBtn" class="ghost-btn" type="button">대화 초기화</button>
+      </div>
+    </header>
+
+    <main id="chatContainer" class="chat-container" aria-live="polite">
+      <div id="emptyState" class="empty-state">
+        <div class="empty-icon" aria-hidden="true">🎙️</div>
+        <h2>말씀하시거나 메시지를 입력해 보세요</h2>
+        <p>아래 마이크 버튼을 누르거나 <strong>Space</strong> 키로 녹음을 시작·종료할 수 있습니다.</p>
+      </div>
+    </main>
+
+    <div id="statusBanner" class="status-banner hidden" role="status"></div>
+
+    <footer class="composer">
+      <div class="voice-bar">
+        <button id="micBtn" class="mic-btn" type="button" aria-label="녹음 시작">
+          <span class="mic-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
+              <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+              <line x1="12" x2="12" y1="19" y2="22"/>
+            </svg>
+          </span>
+          <span id="micLabel" class="mic-label">말하기</span>
+        </button>
+
+        <div class="visualizer-wrap">
+          <canvas id="levelCanvas" width="320" height="44" aria-hidden="true"></canvas>
+          <span id="recordTimer" class="record-timer">00:00</span>
+        </div>
+      </div>
+
+      <form id="textForm" class="text-form" autocomplete="off">
+        <input
+          id="textInput"
+          type="text"
+          maxlength="4000"
+          placeholder="텍스트로도 질문할 수 있습니다..."
+          aria-label="메시지 입력"
+        />
+        <button id="sendBtn" class="send-btn" type="submit">전송</button>
+      </form>
+    </footer>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
