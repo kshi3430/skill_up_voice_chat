@@ -145,9 +145,17 @@ class LLMService:
         if not sanitized:
             raise LLMServiceError("전달할 대화 내용이 비어 있습니다.")
 
+        spoken_style_guard = (
+            "\n\n[음성 대화 지침] 답변은 음성(TTS)으로 바로 읽힙니다. "
+            "별표(*), 해시(#), 번호 목록 같은 마크다운 기호나 괄호 부연설명을 쓰지 말고, "
+            "실제 사람이 마주 보고 말하듯 자연스럽고 부드러운 구어체로 1~3문장 내외로 답하세요. "
+            "끝에 기계적인 '무엇을 도와드릴까요?' 같은 상투적인 문구를 반복하지 마세요."
+        )
+        effective_system_prompt = f"{settings.system_prompt.strip()}{spoken_style_guard}"
+
         payload = {
             "model": settings.ollama_model,
-            "messages": [{"role": "system", "content": settings.system_prompt}, *sanitized],
+            "messages": [{"role": "system", "content": effective_system_prompt}, *sanitized],
             "stream": False,
         }
         url = f"{settings.ollama_base_url}/api/chat"

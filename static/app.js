@@ -4,6 +4,8 @@
   const statusBanner = document.getElementById("statusBanner");
   const sttBadge = document.getElementById("sttBadge");
   const llmBadge = document.getElementById("llmBadge");
+  const voiceSelect = document.getElementById("voiceSelect");
+  const ttsToggleBtn = document.getElementById("ttsToggleBtn");
   const pullLlmBtn = document.getElementById("pullLlmBtn");
   const preloadBtn = document.getElementById("preloadBtn");
   const clearBtn = document.getElementById("clearBtn");
@@ -26,6 +28,7 @@
   const latestReplyBox = document.getElementById("latestReplyBox");
   const latestReplyText = document.getElementById("latestReplyText");
   const latestReplyMeta = document.getElementById("latestReplyMeta");
+  const replayTtsBtn = document.getElementById("replayTtsBtn");
   const historyToggleBtn = document.getElementById("historyToggleBtn");
   const historyDrawer = document.getElementById("historyDrawer");
   const closeHistoryBtn = document.getElementById("closeHistoryBtn");
@@ -34,14 +37,27 @@
   const canvasCtx = levelCanvas.getContext("2d");
   const MIN_RECORD_MS = 350;
 
+  // 브라우저 자동재생(Autoplay) 잠금 해제용 1프레임 무음 WAV
+  const SILENT_WAV_URI =
+    "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
+
   /** @type {{ role: "user" | "assistant", content: string }[]} */
   let conversation = [];
   let isRecording = false;
   let isBusy = false;
   let sttLoaded = false;
+  let ttsEnabled = true;
+  let isTtsPlaying = false;
+  let audioUnlocked = false;
+  let lastReplyForTts = "";
   let pullPollTimer = null;
   let speakingResetTimer = null;
   let activeAbortController = null;
+  let ttsAbortController = null;
+  let currentAudioUrl = null;
+  const ttsPlayer = new Audio();
+  ttsPlayer.preload = "auto";
+
   let mediaRecorder = null;
   let mediaStream = null;
   let audioChunks = [];
@@ -50,6 +66,70 @@
   let animFrameId = null;
   let timerId = null;
   let recordStartMs = 0;
+
+  // 저장된 목소리 / TTS 설정 복원
+  try {
+    const savedVoice = localStorage.getItem("voiceChat_voice");
+    if (savedVoice && [...voiceSelect.options].some((o) => o.value === savedVoice)) {
+      voiceSelect.value = savedVoice;
+    }
+    const savedTts = localStorage.getItem("voiceChat_ttsEnabled");
+    if (savedTts === "false") {
+      ttsEnabled = false;
+    }
+  } catch {}
+
+  function syncTtsToggleUi() {
+    ttsToggleBtn.setAttribute("aria-pressed", String(ttsEnabled));
+    ttsToggleBtn.textContent = ttsEnabled ? "음성 켜짐" : "음성 꺼짐";
+    ttsToggleBtn.classList.toggle("active-toggle", ttsEnabled);
+  }
+  syncTtsToggleUi();
+
+  function unlockAudioPlayback() {
+    if (audioUnlocked) return;
+    audioUnlocked = true;
+    try {
+      ttsPlayer.src = SILENT_WAV_URI;
+      const p = ttsPlayer.play();
+      if (p && typeof p.then === "function") {
+        p.then(() => {
+          ttsPlayer.pause();
+          ttsPlayer.currentTime = 0;
+        }).catch(() => {});
+      }
+    } catch {}
+  }
+
+  function updateReplayButtonUi() {
+    replayTtsBtn.textContent = isTtsPlaying ? "음성 정지" : "다시 듣기";
+  }
+
+  function stopTtsPlayback(resetCharacter = true) {
+    if (ttsAbortController) {
+      ttsAbortController.abort();
+      ttsAbortController = null;
+    }
+    try {
+      ttsPlayer.pause();
+      ttsPlayer.removeAttribute("src");
+      ttsPlayer.load();
+    } catch {}
+    if (currentAudioUrl) {
+      URL.revokeObjectURL(currentAudioUrl);
+      currentAudioUrl = null;
+    }
+    if (typeof window.speechSynthesis !== "undefined") {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {}
+    }
+    isTtsPlaying = false;
+    updateReplayButtonUi();
+    if (resetCharacter && !isRecording && !isBusy) {
+      setCharacterState("idle");
+    }
+  }
 
   /**
    * 캐릭터 시각 상태 전환: 'idle' | 'listening' | 'thinking' | 'speaking'
@@ -66,7 +146,7 @@
       idle: "대기 중 · 마이크를 눌러 말을 걸어보세요",
       listening: "귀 기울여 듣고 있어요... 다 말씀하셨으면 마이크를 다시 눌러주세요",
       thinking: "목소리를 분석하고 답변을 생각하고 있어요...",
-      speaking: "답변이 도착했어요! 이어서 말씀해 보세요",
+      speaking: "캐릭터가 이야기하고 있어요...",
     };
     characterStateText.textContent = caption || defaultCaptions[state] || defaultCaptions.idle;
 
@@ -74,15 +154,129 @@
       auraOuter.style.transform = "scale(1)";
       auraInner.style.transform = "scale(1)";
     }
+  }
 
-    if (state === "speaking") {
-      speakingResetTimer = setTimeout(() => {
-        if (!isRecording && !isBusy) {
-          setCharacterState("idle");
-        }
-      }, 3200);
+  function fallbackBrowserSpeak(text) {
+    if (typeof window.speechSynthesis === "undefined") {
+      setCharacterState("idle");
+      return;
+    }
+    try {
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(text);
+      utter.lang = "ko-KR";
+      utter.rate = 1.02;
+      const voices = window.speechSynthesis.getVoices();
+      const preferred =
+        voices.find((v) => v.lang.startsWith("ko") && /Google|Natural|Online|Yuna/i.test(v.name)) ||
+        voices.find((v) => v.lang.startsWith("ko"));
+      if (preferred) utter.voice = preferred;
+
+      isTtsPlaying = true;
+      updateReplayButtonUi();
+      setCharacterState("speaking");
+      utter.onend = () => {
+        isTtsPlaying = false;
+        updateReplayButtonUi();
+        if (!isRecording && !isBusy) setCharacterState("idle");
+      };
+      utter.onerror = () => {
+        isTtsPlaying = false;
+        updateReplayButtonUi();
+        if (!isRecording && !isBusy) setCharacterState("idle");
+      };
+      window.speechSynthesis.speak(utter);
+    } catch {
+      isTtsPlaying = false;
+      updateReplayButtonUi();
+      setCharacterState("idle");
     }
   }
+
+  async function playNeuralTts(text, forcePlay = false) {
+    if ((!ttsEnabled && !forcePlay) || !text) {
+      // 음성이 꺼져 있을 때는 짧게 미소 리액션 후 대기 상태로 전환
+      setCharacterState("speaking", "답변이 도착했어요! 이어서 말씀해 보세요");
+      speakingResetTimer = setTimeout(() => {
+        if (!isRecording && !isBusy && !isTtsPlaying) {
+          setCharacterState("idle");
+        }
+      }, 2400);
+      return;
+    }
+
+    stopTtsPlayback(false);
+    const controller = new AbortController();
+    ttsAbortController = controller;
+    replayTtsBtn.disabled = true;
+    setCharacterState("thinking", "목소리를 가다듬고 있어요...");
+
+    try {
+      const res = await fetch("/api/tts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text,
+          voice: voiceSelect.value,
+        }),
+        signal: controller.signal,
+      });
+
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.detail || `TTS HTTP ${res.status}`);
+      }
+
+      const audioBlob = await res.blob();
+      if (controller.signal.aborted) return;
+
+      currentAudioUrl = URL.createObjectURL(audioBlob);
+      ttsPlayer.src = currentAudioUrl;
+      isTtsPlaying = true;
+      replayTtsBtn.disabled = false;
+      updateReplayButtonUi();
+      setCharacterState("speaking");
+
+      await ttsPlayer.play();
+    } catch (err) {
+      replayTtsBtn.disabled = false;
+      if (err.name === "AbortError") return;
+      if (err.name === "NotAllowedError") {
+        isTtsPlaying = false;
+        updateReplayButtonUi();
+        setCharacterState("idle");
+        setBanner("브라우저 자동재생이 제한되었습니다. '다시 듣기'를 눌러 음성을 들어보세요.");
+        return;
+      }
+      // 서버 뉴럴 TTS 네트워크 오류 시 브라우저 한국어 음성으로 조용히 폴백
+      fallbackBrowserSpeak(text);
+    } finally {
+      if (ttsAbortController === controller) {
+        ttsAbortController = null;
+      }
+    }
+  }
+
+  ttsPlayer.addEventListener("ended", () => {
+    isTtsPlaying = false;
+    updateReplayButtonUi();
+    if (currentAudioUrl) {
+      URL.revokeObjectURL(currentAudioUrl);
+      currentAudioUrl = null;
+    }
+    if (!isRecording && !isBusy) {
+      setCharacterState("idle");
+    }
+  });
+
+  ttsPlayer.addEventListener("error", () => {
+    if (!isTtsPlaying) return;
+    isTtsPlaying = false;
+    updateReplayButtonUi();
+    if (!isRecording && !isBusy) {
+      setCharacterState("idle");
+    }
+  });
 
   function updateHistoryCount() {
     const turnCount = Math.floor(conversation.length / 2);
@@ -95,11 +289,12 @@
   }
 
   function showCharacterReply(reply, metaText = "") {
+    lastReplyForTts = reply;
     emptyState.classList.add("hidden");
     latestReplyText.textContent = reply;
     latestReplyMeta.textContent = metaText;
     latestReplyBox.classList.remove("hidden");
-    setCharacterState("speaking");
+    playNeuralTts(reply, false);
   }
 
   function setBanner(message, isError = false) {
@@ -245,6 +440,10 @@
 
   async function startRecording() {
     if (isBusy || isRecording) return;
+    unlockAudioPlayback();
+    // 내가 말하기 시작하면 캐릭터 음성을 즉시 멈춰 하울링(재녹음) 방지
+    stopTtsPlayback(false);
+
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       setBanner("이 브라우저/주소에서는 마이크 API를 사용할 수 없습니다. https:// 링크로 접속해 주세요.", true);
       return;
@@ -316,6 +515,7 @@
 
   function stopRecording() {
     if (!isRecording || !mediaRecorder) return;
+    unlockAudioPlayback();
     isRecording = false;
     micBtn.classList.remove("recording");
     micBtn.setAttribute("aria-label", "녹음 시작");
@@ -379,8 +579,8 @@
       appendMessage("assistant", data.reply, metaText);
       updateHistoryCount();
 
-      showCharacterReply(data.reply, metaText);
       setBanner("");
+      showCharacterReply(data.reply, metaText);
       refreshHealth();
     } catch (err) {
       if (err.name === "AbortError") return;
@@ -397,6 +597,9 @@
   async function sendTextMessage(text) {
     const trimmed = text.trim();
     if (!trimmed || isBusy || isRecording) return;
+
+    unlockAudioPlayback();
+    stopTtsPlayback(false);
 
     const controller = new AbortController();
     activeAbortController = controller;
@@ -425,8 +628,8 @@
       appendMessage("assistant", data.reply, metaText);
       updateHistoryCount();
 
-      showCharacterReply(data.reply, metaText);
       setBanner("");
+      showCharacterReply(data.reply, metaText);
     } catch (err) {
       if (err.name === "AbortError") return;
       if (userNode && userNode.parentNode) {
@@ -520,6 +723,36 @@
   micBtn.addEventListener("click", toggleRecording);
   characterAvatarBtn.addEventListener("click", toggleRecording);
 
+  voiceSelect.addEventListener("change", () => {
+    try {
+      localStorage.setItem("voiceChat_voice", voiceSelect.value);
+    } catch {}
+    if (lastReplyForTts && ttsEnabled) {
+      unlockAudioPlayback();
+      playNeuralTts(lastReplyForTts, true);
+    }
+  });
+
+  ttsToggleBtn.addEventListener("click", () => {
+    ttsEnabled = !ttsEnabled;
+    try {
+      localStorage.setItem("voiceChat_ttsEnabled", String(ttsEnabled));
+    } catch {}
+    syncTtsToggleUi();
+    if (!ttsEnabled) {
+      stopTtsPlayback(true);
+    }
+  });
+
+  replayTtsBtn.addEventListener("click", () => {
+    unlockAudioPlayback();
+    if (isTtsPlaying) {
+      stopTtsPlayback(true);
+    } else if (lastReplyForTts) {
+      playNeuralTts(lastReplyForTts, true);
+    }
+  });
+
   keyboardToggleBtn.addEventListener("click", () => {
     const collapsed = textForm.classList.toggle("collapsed");
     keyboardToggleBtn.textContent = collapsed ? "키보드 입력" : "입력창 닫기";
@@ -588,12 +821,14 @@
 
   clearBtn.addEventListener("click", () => {
     if (isRecording) stopRecording();
+    stopTtsPlayback(false);
     if (activeAbortController) {
       activeAbortController.abort();
       activeAbortController = null;
       setBusy(false);
     }
     conversation = [];
+    lastReplyForTts = "";
     chatContainer.innerHTML = "";
     userSpeechPill.classList.add("hidden");
     lastUserText.textContent = "";
@@ -609,7 +844,7 @@
   document.addEventListener("keydown", (e) => {
     if (e.code !== "Space" || e.repeat) return;
     const tag = document.activeElement?.tagName;
-    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "BUTTON") return;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "BUTTON" || tag === "SELECT") return;
     e.preventDefault();
     if (isRecording) {
       stopRecording();

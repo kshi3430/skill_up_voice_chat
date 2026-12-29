@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from app.config import settings
 from app.llm import LLMServiceError, llm_service
 from app.stt import AudioDecodeError, stt_service
+from app.tts import TTSServiceError, tts_service
 
 logging.basicConfig(
     level=logging.INFO,
@@ -35,6 +36,11 @@ class ChatMessage(BaseModel):
 
 class ChatRequest(BaseModel):
     messages: list[ChatMessage] = Field(..., min_length=1)
+
+
+class TTSRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=4000)
+    voice: str | None = Field(default=None, max_length=32)
 
 
 def _parse_history(raw_history: str) -> list[dict[str, str]]:
@@ -78,7 +84,26 @@ async def health() -> dict:
         "status": "ok",
         "stt": stt_service.status(),
         "llm": ollama_status,
+        "tts": tts_service.status(),
     }
+
+
+@app.post("/api/tts")
+async def synthesize_speech(req: TTSRequest) -> Response:
+    try:
+        result = await tts_service.synthesize(req.text, voice_key=req.voice)
+    except TTSServiceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    return Response(
+        content=result.audio_bytes,
+        media_type="audio/mpeg",
+        headers={
+            "Cache-Control": "no-store",
+            "X-TTS-Voice": result.voice_key,
+            "X-TTS-Elapsed": f"{result.elapsed_sec:.2f}",
+        },
+    )
 
 
 @app.post("/api/stt/preload")

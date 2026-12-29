@@ -32,6 +32,7 @@ from app.config import settings  # noqa: E402
 from app.llm import ChatResult, LLMServiceError, llm_service  # noqa: E402
 from app.main import app  # noqa: E402
 from app.stt import STTService, stt_service  # noqa: E402
+from app.tts import SynthesisResult, clean_text_for_speech, tts_service  # noqa: E402
 
 
 def _make_wav_bytes(samples: np.ndarray, sample_rate: int = 16000) -> bytes:
@@ -327,6 +328,30 @@ async def run_all_tests() -> None:
             assert r_pull.json()["pulling"] is True
             assert r_pull.json()["pull_percent"] == 25
             print("[PASS] 8-2. /api/llm/pull 백그라운드 모델 설치 API 검증")
+
+        # 8-3. TTS 구어체 정제 및 /api/tts 엔드포인트 & 보이스 자동 폴백 검증
+        cleaned = clean_text_for_speech("1. **안녕하세요!** `코드` 😊\n- 반갑습니다.")
+        assert "*" not in cleaned and "`" not in cleaned and "😊" not in cleaned
+        assert "안녕하세요" in cleaned and "반갑습니다" in cleaned
+
+        attempt_voices: list[str] = []
+
+        async def flaky_synth_once(text: str, preset) -> bytes:
+            attempt_voices.append(preset.key)
+            if preset.key == "ava":
+                raise RuntimeError("Simulated close code 1006")
+            return speech_wav  # 오디오 바이트 반환 시뮬레이션
+
+        with patch.object(tts_service, "_synthesize_once", side_effect=flaky_synth_once):
+            r_tts = await client.post("/api/tts", json={"text": "**안녕하세요!** 반가워요 😊", "voice": "ava"})
+            assert r_tts.status_code == 200
+            assert r_tts.headers["content-type"].startswith("audio/mpeg")
+            assert r_tts.headers["x-tts-voice"] == "sunhi"
+            assert attempt_voices == ["ava", "sunhi"]
+
+            r_tts_empty = await client.post("/api/tts", json={"text": "*** 😊 ###", "voice": "sunhi"})
+            assert r_tts_empty.status_code == 503
+            print("[PASS] 8-3. /api/tts 구어체 정제 및 보이스 자동 폴백 검증")
 
     # 9. CUDA 추론 실패(cublas/cudnn DLL 누락) 시 CPU int8 자동 폴백 테스트
     if is_real_korean_speech:

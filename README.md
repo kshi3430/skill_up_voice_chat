@@ -3,9 +3,9 @@
 마이크 음성 입력(STT) → 로컬 대화 모델(LLM) → 텍스트 답변 출력을 단일 웹페이지로 제공하고, **Cloudflare Tunnel**로 외부 `https://` 시연 링크를 띄우기 위한 프로젝트입니다.
 
 - **STT**: `faster-whisper` (기본 `large-v3-turbo`, CUDA 자동 감지 / CPU 폴백)
-- **LLM**: Ollama (기본 `qwen2.5:7b`)
-- **TTS**: 미포함 (텍스트 답변만 표시)
-- **웹 서버**: FastAPI + 정적 UI (별도 Node 빌드 불필요)
+- **LLM**: Ollama (기본 `qwen2.5:7b`, 자연스러운 구어체 대화 프롬프트 적용)
+- **TTS**: `edge-tts` 한국어/다국어 뉴럴 음성 4종 (`선희`, `인준`, `브라이언`, `아바` — VRAM 추가 사용 0GB, 실시간 캐릭터 립싱크)
+- **웹 서버**: FastAPI + 중앙 AI 캐릭터 UI (별도 Node 빌드 불필요)
 
 ## 파일 구조
 

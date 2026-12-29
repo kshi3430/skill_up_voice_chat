@@ -150,6 +150,27 @@ h1 {
   cursor: not-allowed;
 }
 
+.ghost-btn.active-toggle {
+  color: #bae6fd;
+  border-color: rgba(56, 189, 248, 0.45);
+  background: rgba(14, 116, 144, 0.22);
+}
+
+.voice-select {
+  background: rgba(15, 23, 42, 0.72);
+  color: var(--text);
+  border: 1px solid var(--panel-border);
+  border-radius: 10px;
+  padding: 5px 10px;
+  font-size: 0.77rem;
+  outline: none;
+  cursor: pointer;
+}
+
+.voice-select:focus {
+  border-color: rgba(56, 189, 248, 0.6);
+}
+
 /* Central Character Stage */
 .stage {
   flex: 1;
@@ -392,6 +413,35 @@ h1 {
 .latest-reply-meta {
   font-size: 0.74rem;
   color: var(--muted);
+}
+
+.reply-footer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.mini-audio-btn {
+  background: rgba(56, 189, 248, 0.14);
+  color: #bae6fd;
+  border: 1px solid rgba(56, 189, 248, 0.32);
+  border-radius: 999px;
+  padding: 3px 11px;
+  font-size: 0.73rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.mini-audio-btn:hover:not(:disabled) {
+  background: rgba(56, 189, 248, 0.28);
+}
+
+.mini-audio-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .status-banner {

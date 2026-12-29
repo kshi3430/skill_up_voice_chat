@@ -20,6 +20,7 @@
 | 6 | 텍스트 대화 | `POST /api/chat` 정상 메시지 전송 | `200 OK` 및 모델 응답 반환 | **통과** |
 | 7 | 동시성 테스트 | `asyncio.gather`로 음성 채팅 3건 + 텍스트 채팅 2건 동시 요청 | 스레드 경합·크래시 없이 5건 모두 `200 OK` | **통과** (5/5 `200 OK`) |
 | 8 | 부분 장애 복원력 | Ollama 연결 실패 상태에서 `POST /api/voice-chat` 및 `POST /api/chat` | 음성 채팅은 `200 OK`로 인식된 `transcript`를 보존하고 `llm_error` 반환, 텍스트 채팅은 `503` 반환 | **통과** |
+| 8-3 | 뉴럴 TTS 및 폴백 | `POST /api/tts` 구어체 정제(마크다운·이모지 제거), 주 보이스 오류 시 폴백 보이스 자동 전환, 실제 `edge-tts` MP3 합성 → Whisper STT 역인식(Loopback) | `200 OK` (`audio/mpeg`), 폴백 성공, 역인식 텍스트 일치 | **통과** (`안녕하세요. 만나서 정말 반가워요 오늘 어떤 이야기를 해볼까요?`) |
 | 9 | GPU → CPU 폴백 | CUDA 추론 중 `RuntimeError("Library cublas64_12.dll is not found")` 발생 시뮬레이션 | 서버 중단 없이 즉시 `cpu`/`int8`로 모델을 재로드하여 해당 음성 인식을 완료하고 `fallback_reason` 기록 | **통과** |
 
 ---

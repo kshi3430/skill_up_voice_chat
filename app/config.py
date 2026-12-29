@@ -43,9 +43,14 @@ class Settings:
     ollama_timeout_sec: float = _parse_float("OLLAMA_TIMEOUT_SEC", 120.0)
     max_history_messages: int = _parse_int("MAX_HISTORY_MESSAGES", 16)
 
+    tts_default_voice: str = os.getenv("TTS_DEFAULT_VOICE", "sunhi")
+    tts_timeout_sec: float = _parse_float("TTS_TIMEOUT_SEC", 18.0)
+
     system_prompt: str = os.getenv(
         "SYSTEM_PROMPT",
-        "당신은 친절하고 명확하게 답변하는 한국어 음성 AI 어시스턴트입니다. 사용자의 질문에 핵심 위주로 간결하고 자연스럽게 답하세요.",
+        "당신은 사람처럼 따뜻하고 자연스럽게 대화하는 한국어 음성 AI 파트너입니다. "
+        "음성으로 직접 말해줄 답변이므로 마크다운 기호(*, #, 목록 번호) 없이 자연스러운 구어체로 1~3문장 이내로 핵심만 답하세요. "
+        "매번 끝에 기계적으로 '무엇을 도와드릴까요?'를 반복하지 마세요.",
     )
 
 

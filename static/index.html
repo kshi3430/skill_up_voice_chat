@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>음성 AI 대화 시연</title>
-  <link rel="stylesheet" href="/static/styles.css?v=3" />
+  <link rel="stylesheet" href="/static/styles.css?v=4" />
 </head>
 <body>
   <div class="app-shell">
@@ -22,6 +22,13 @@
           <span id="sttBadge" class="status-badge pending" title="음성인식 모델 상태">STT 확인 중</span>
           <span id="llmBadge" class="status-badge pending" title="대화 모델 상태">LLM 확인 중</span>
         </div>
+        <select id="voiceSelect" class="voice-select" aria-label="캐릭터 목소리 선택" title="캐릭터 목소리 선택">
+          <option value="sunhi">목소리: 선희 (자연스러운 여성)</option>
+          <option value="injoon">목소리: 인준 (차분한 남성)</option>
+          <option value="brian">목소리: 브라이언 (부드러운 남성)</option>
+          <option value="ava">목소리: 아바 (감성 대화형 여성)</option>
+        </select>
+        <button id="ttsToggleBtn" class="ghost-btn active-toggle" type="button" aria-pressed="true" title="음성 답변 켜기/끄기">음성 켜짐</button>
         <button id="pullLlmBtn" class="ghost-btn hidden" type="button" title="Ollama에 대화 모델 다운로드">LLM 모델 설치</button>
         <button id="preloadBtn" class="ghost-btn" type="button" title="첫 음성인식 지연 줄이기">모델 미리 로드</button>
         <button id="historyToggleBtn" class="ghost-btn" type="button" aria-expanded="false">대화 기록 (0)</button>
@@ -132,7 +139,10 @@
 
         <div id="latestReplyBox" class="latest-reply-box hidden">
           <div id="latestReplyText" class="latest-reply-text"></div>
-          <div id="latestReplyMeta" class="latest-reply-meta"></div>
+          <div class="reply-footer">
+            <span id="latestReplyMeta" class="latest-reply-meta"></span>
+            <button id="replayTtsBtn" class="mini-audio-btn" type="button">다시 듣기</button>
+          </div>
         </div>
       </section>
 
@@ -186,6 +196,6 @@
     </aside>
   </div>
 
-  <script src="/static/app.js?v=3"></script>
+  <script src="/static/app.js?v=4"></script>
 </body>
 </html>
