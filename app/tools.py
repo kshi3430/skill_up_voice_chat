@@ -131,16 +131,16 @@ OLLAMA_TOOLS_SCHEMA: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "complete_todo",
-            "description": "특정 번호(todo_id)의 일정을 완료 상태로 체크할 때 호출합니다.",
+            "description": "일정을 완료 상태로 변경할 때 반드시 호출합니다.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "todo_id": {
-                        "type": "integer",
-                        "description": "완료 처리할 일정의 숫자 ID (예: 1)",
+                    "target": {
+                        "type": "string",
+                        "description": "완료할 일정의 ID 번호(예: '1') 또는 일정 제목(예: '클라우드플레어 최종 시연')",
                     }
                 },
-                "required": ["todo_id"],
+                "required": ["target"],
             },
         },
     },
@@ -148,16 +148,16 @@ OLLAMA_TOOLS_SCHEMA: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "delete_todo",
-            "description": "특정 번호(todo_id)의 일정을 삭제할 때 호출합니다.",
+            "description": "일정을 목록에서 삭제할 때 반드시 호출합니다.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "todo_id": {
-                        "type": "integer",
-                        "description": "삭제할 일정의 숫자 ID (예: 1)",
+                    "target": {
+                        "type": "string",
+                        "description": "삭제할 일정의 ID 번호(예: '1') 또는 일정 제목(예: '클라우드플레어 최종 시연')",
                     }
                 },
-                "required": ["todo_id"],
+                "required": ["target"],
             },
         },
     },
@@ -283,6 +283,65 @@ class TodoStore:
                     return dict(item)
         raise ToolInputError(f"ID가 {target_id}인 일정을 찾을 수 없습니다. 먼저 list_todos로 ID를 확인하세요.")
 
+    def _resolve_target_id_locked(
+        self,
+        state: dict[str, Any],
+        todo_id: Any = None,
+        title_hint: str | None = None,
+    ) -> int:
+        # 1) 숫자 ID로 직접 해석 가능한 경우
+        if todo_id is not None and str(todo_id).strip() != "":
+            try:
+                return self._coerce_id(todo_id)
+            except ToolInputError:
+                # 모델이 todo_id 필드에 일정 제목 문자열을 넣은 경우 title_hint로 폴백
+                if isinstance(todo_id, str) and not title_hint:
+                    title_hint = todo_id
+
+        # 2) 제목 키워드 매칭 (완전 일치 우선 -> 부분 포함 매칭)
+        hint = (title_hint or "").strip().lower()
+        if hint:
+            todos = state.get("todos", [])
+            for item in todos:
+                t = str(item.get("title", "")).strip().lower()
+                if t == hint:
+                    return int(item["id"])
+            for item in todos:
+                t = str(item.get("title", "")).strip().lower()
+                if t and (hint in t or t in hint):
+                    return int(item["id"])
+            raise ToolInputError(f"'{title_hint}' 제목과 일치하는 일정을 찾을 수 없습니다.")
+
+        raise ToolInputError("일정의 숫자 ID(todo_id) 또는 제목(title)을 지정해 주세요.")
+
+    def complete_todo_by_ref(self, todo_id: Any = None, title: str | None = None) -> dict[str, Any]:
+        with self._lock:
+            state = self._load_locked()
+            target_id = self._resolve_target_id_locked(state, todo_id=todo_id, title_hint=title)
+            for item in state["todos"]:
+                if int(item.get("id", -1)) == target_id:
+                    item["done"] = True
+                    self._save_locked(state)
+                    return dict(item)
+        raise ToolInputError(f"ID가 {target_id}인 일정을 찾을 수 없습니다.")
+
+    def delete_todo_by_ref(self, todo_id: Any = None, title: str | None = None) -> dict[str, Any]:
+        with self._lock:
+            state = self._load_locked()
+            target_id = self._resolve_target_id_locked(state, todo_id=todo_id, title_hint=title)
+            kept: list[dict[str, Any]] = []
+            removed: dict[str, Any] | None = None
+            for item in state["todos"]:
+                if int(item.get("id", -1)) == target_id and removed is None:
+                    removed = dict(item)
+                else:
+                    kept.append(item)
+            if removed is None:
+                raise ToolInputError(f"ID가 {target_id}인 일정을 찾을 수 없습니다.")
+            state["todos"] = kept
+            self._save_locked(state)
+            return removed
+
     def complete_todo(self, todo_id: Any) -> dict[str, Any]:
         return self.set_todo_done(todo_id, True)
 
@@ -399,7 +458,7 @@ def _sync_web_search(query: str, max_results: int, timeout_sec: float) -> list[d
             query,
             region="ko-kr",
             max_results=max_results,
-            backend="yahoo,startpage,wikipedia",
+            backend="yahoo,startpage",
         )
         for item in raw_items or []:
             if not isinstance(item, dict) or len(results) >= max_results:
@@ -471,11 +530,28 @@ async def tool_web_search(query: str) -> tuple[bool, dict[str, Any]]:
 # ---------------------------------------------------------------------------
 
 
+def unwrap_schema_arg(val: Any) -> Any:
+    """소형 양자화 모델이 {'type': 'string', 'description': '실제값'} 형태로 감싸 보낸 인자를 평탄화."""
+    if not isinstance(val, dict):
+        return val
+    for key in ("value", "default", "const", "example", "query", "title", "todo_id", "id"):
+        inner = val.get(key)
+        if isinstance(inner, (str, int, float)) and not isinstance(inner, bool):
+            return inner
+    if "type" in val and isinstance(val.get("description"), (str, int, float)):
+        return val["description"]
+    return val
+
+
+def normalize_tool_args(args: dict[str, Any]) -> dict[str, Any]:
+    return {k: unwrap_schema_arg(v) for k, v in args.items()}
+
+
 def parse_tool_arguments(raw_args: Any) -> tuple[dict[str, Any] | None, str | None]:
     if raw_args is None or raw_args == "":
         return {}, None
     if isinstance(raw_args, dict):
-        return raw_args, None
+        return normalize_tool_args(raw_args), None
     if isinstance(raw_args, str):
         try:
             parsed = json.loads(raw_args)
@@ -483,21 +559,28 @@ def parse_tool_arguments(raw_args: Any) -> tuple[dict[str, Any] | None, str | No
             return None, f"도구 인자 JSON 파싱 실패: {exc}"
         if not isinstance(parsed, dict):
             return None, "도구 인자는 JSON 객체(object)여야 합니다."
-        return parsed, None
+        return normalize_tool_args(parsed), None
     return None, f"지원하지 않는 도구 인자 타입입니다: {type(raw_args).__name__}"
 
 
 def summarize_tool_args(name: str, args: dict[str, Any]) -> str:
+    norm = normalize_tool_args(args)
     if name == "web_search":
-        q = str(args.get("query") or args.get("q") or "").strip()
+        q = str(norm.get("query") or norm.get("q") or "").strip()
         return f'"{q[:50]}"' if q else "(검색어 없음)"
     if name == "add_todo":
-        title = str(args.get("title") or args.get("task") or "").strip()
-        due = str(args.get("due") or args.get("date") or args.get("time") or "").strip()
+        title = str(norm.get("title") or norm.get("task") or "").strip()
+        due = str(norm.get("due") or norm.get("date") or norm.get("time") or "").strip()
         return f'"{title[:40]}"' + (f" · {due[:25]}" if due else "")
     if name in ("complete_todo", "delete_todo"):
-        tid = args.get("todo_id", args.get("id", "?"))
-        return f"ID #{tid}"
+        target_val = norm.get("target", norm.get("todo_id", norm.get("id")))
+        ttitle = str(norm.get("title") or "").strip()
+        if target_val is not None and str(target_val).strip() != "":
+            s = str(target_val).strip()
+            return f"ID #{s}" if s.isdigit() else f'"{s[:35]}"'
+        if ttitle:
+            return f'"{ttitle[:35]}"'
+        return "(대상 미지정)"
     return ""
 
 
@@ -623,19 +706,27 @@ async def execute_tool(
             )
 
         if name == "complete_todo":
-            raw_tid = args.get("todo_id", args.get("id"))
-            if raw_tid is None:
-                raise ToolInputError("필수 인자 'todo_id'가 누락되었습니다.")
-            item = await run_in_threadpool(active_store.complete_todo, raw_tid)
+            raw_target = args.get("target", args.get("todo_id", args.get("id")))
+            raw_title = args.get("title") or args.get("task")
+            item = await run_in_threadpool(
+                active_store.complete_todo_by_ref,
+                raw_target,
+                str(raw_title) if raw_title is not None else None,
+            )
             summary = f"#{item['id']} '{item['title']}' 완료 처리됨"
             detail = json.dumps(item, ensure_ascii=False, indent=2)
+            clean_args = {
+                k: v
+                for k, v in {"target": raw_target, "title": raw_title}.items()
+                if v is not None
+            }
             return ToolCallOutcome(
                 tool=name,
                 label=label,
                 ok=True,
                 elapsed_sec=time.perf_counter() - start,
-                args={"todo_id": raw_tid},
-                args_summary=f"ID #{raw_tid}",
+                args=clean_args or {"target": str(item["id"])},
+                args_summary=f"#{item['id']} {item['title'][:25]}",
                 result_summary=summary,
                 detail=detail,
                 tool_content=json.dumps({"ok": True, "completed": item}, ensure_ascii=False),
@@ -643,19 +734,27 @@ async def execute_tool(
             )
 
         if name == "delete_todo":
-            raw_tid = args.get("todo_id", args.get("id"))
-            if raw_tid is None:
-                raise ToolInputError("필수 인자 'todo_id'가 누락되었습니다.")
-            item = await run_in_threadpool(active_store.delete_todo, raw_tid)
+            raw_target = args.get("target", args.get("todo_id", args.get("id")))
+            raw_title = args.get("title") or args.get("task")
+            item = await run_in_threadpool(
+                active_store.delete_todo_by_ref,
+                raw_target,
+                str(raw_title) if raw_title is not None else None,
+            )
             summary = f"#{item['id']} '{item['title']}' 삭제됨"
             detail = json.dumps(item, ensure_ascii=False, indent=2)
+            clean_args = {
+                k: v
+                for k, v in {"target": raw_target, "title": raw_title}.items()
+                if v is not None
+            }
             return ToolCallOutcome(
                 tool=name,
                 label=label,
                 ok=True,
                 elapsed_sec=time.perf_counter() - start,
-                args={"todo_id": raw_tid},
-                args_summary=f"ID #{raw_tid}",
+                args=clean_args or {"target": str(item["id"])},
+                args_summary=f"#{item['id']} {item['title'][:25]}",
                 result_summary=summary,
                 detail=detail,
                 tool_content=json.dumps({"ok": True, "deleted": item}, ensure_ascii=False),

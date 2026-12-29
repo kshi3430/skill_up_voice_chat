@@ -74,7 +74,7 @@ class TodoStoreTests(unittest.TestCase):
             store = TodoStore(file_path=json_path)
 
             t1 = store.add_todo("시연 발표 준비", "내일 오후 3시")
-            t2 = store.add_todo("코드 리뷰", "")
+            t2 = store.add_todo("클라우드플레어 최종 시연", "모레 10시")
             self.assertEqual(t1["id"], 1)
             self.assertFalse(t1["done"])
             self.assertEqual(t2["id"], 2)
@@ -83,14 +83,16 @@ class TodoStoreTests(unittest.TestCase):
             done_t1 = store.complete_todo("#1번")
             self.assertTrue(done_t1["done"])
 
+            # 숫자 ID 없이 제목 키워드만으로 완료·삭제 처리 검증
+            done_t2 = store.complete_todo_by_ref(title="클라우드플레어 최종 시연")
+            self.assertTrue(done_t2["done"])
+            del_t2 = store.delete_todo_by_ref(todo_id="클라우드플레어 최종 시연")
+            self.assertEqual(del_t2["id"], 2)
+
             reloaded = TodoStore(file_path=json_path)
             items = reloaded.list_todos()
-            self.assertEqual(len(items), 2)
+            self.assertEqual(len(items), 1)
             self.assertTrue(items[0]["done"])
-
-            removed = reloaded.delete_todo(2)
-            self.assertEqual(removed["title"], "코드 리뷰")
-            self.assertEqual(len(reloaded.list_todos()), 1)
 
             with self.assertRaises(ToolInputError):
                 reloaded.add_todo("   ")
@@ -101,6 +103,33 @@ class TodoStoreTests(unittest.TestCase):
 
 
 class AgentAndStreamingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_schema_wrapped_arguments_and_multi_json_inline_calls(self) -> None:
+        """모델이 스키마 모양({'type':'string','description':'...'}) 인자와 2개 연속 인라인 JSON을 내뱉어도 정상 실행되는지 검증."""
+        turn = 0
+
+        async def multi_json_llm(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+            nonlocal turn
+            turn += 1
+            if turn == 1:
+                return {
+                    "role": "assistant",
+                    "content": (
+                        '{"name": "get_current_time", "arguments": {}}\n'
+                        '{"name": "web_search", "arguments": {"query": {"type": "string", "description": "오늘 서울 날씨"}}}'
+                    ),
+                }
+            return {"role": "assistant", "content": "2026년 12월 29일 기준 서울 날씨 검색을 마쳤습니다."}
+
+        with (
+            patch("app.tools._sync_web_search", return_value=[{"title": "서울 날씨", "url": "https://example.com", "snippet": "맑음"}]),
+            patch.object(llm_service, "call_chat_raw", side_effect=multi_json_llm),
+        ):
+            res = await run_agent([{"role": "user", "content": "오늘 날짜랑 서울 날씨 검색해줘"}])
+            self.assertEqual(len(res.tool_events), 2)
+            self.assertTrue(res.tool_events[0]["ok"])
+            self.assertTrue(res.tool_events[1]["ok"])
+            self.assertEqual(res.tool_events[1]["args"]["query"], "오늘 서울 날씨")
+            self.assertNotIn("{", res.reply)
     async def test_web_search_failure_returns_graceful_outcome(self) -> None:
         with patch("app.tools._sync_web_search", side_effect=RuntimeError("network blocked")):
             outcome = await execute_tool("web_search", {"query": "FastAPI 뉴스"})

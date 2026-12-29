@@ -267,11 +267,30 @@ class STTService:
             waveform,
             language=language,
             beam_size=3,
+            condition_on_previous_text=False,
+            no_speech_threshold=0.6,
+            log_prob_threshold=-1.0,
+            compression_ratio_threshold=2.4,
             vad_filter=True,
-            vad_parameters={"min_silence_duration_ms": 500},
+            vad_parameters={
+                "threshold": 0.55,
+                "min_speech_duration_ms": 200,
+                "min_silence_duration_ms": 400,
+            },
         )
-        # segments는 제너레이터이므로 실제 CTranslate2 연산(및 CUDA DLL 호출)은 순회 시 실행됨
-        text = " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
+        # 저신뢰 무음 환각 세그먼트 필터링
+        valid_texts: list[str] = []
+        for seg in segments:
+            t = seg.text.strip()
+            if not t:
+                continue
+            if getattr(seg, "no_speech_prob", 0.0) > 0.75:
+                continue
+            if getattr(seg, "avg_logprob", 0.0) < -1.35:
+                continue
+            valid_texts.append(t)
+
+        text = " ".join(valid_texts).strip()
         detected_lang = getattr(info, "language", settings.whisper_language or "unknown")
         duration_sec = float(getattr(info, "duration", len(waveform) / 16000.0))
         return text, detected_lang, duration_sec
@@ -281,8 +300,10 @@ class STTService:
         waveform = decode_audio_bytes(raw_bytes, sampling_rate=16000)
         duration_sec = len(waveform) / 16000.0
 
-        # 0.15초 미만이거나 완전 무음인 오디오는 모델 호출 없이 빈 결과 반환 (무음 환각 방지)
-        if len(waveform) < 2400 or float(np.max(np.abs(waveform))) < 1e-4:
+        # 0.15초 미만이거나 배경 미세 노이즈 수준의 저에너지 오디오는 모델 호출 없이 빈 결과 반환 (무음 환각 방지)
+        peak = float(np.max(np.abs(waveform))) if len(waveform) > 0 else 0.0
+        rms = float(np.sqrt(np.mean(waveform * waveform))) if len(waveform) > 0 else 0.0
+        if len(waveform) < 2400 or peak < 0.012 or rms < 0.002:
             return TranscriptionResult(
                 text="",
                 language=settings.whisper_language or "unknown",

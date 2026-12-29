@@ -24,6 +24,7 @@
 | 9 | GPU → CPU 폴백 | CUDA 추론 중 `RuntimeError("Library cublas64_12.dll is not found")` 발생 시뮬레이션 | 서버 중단 없이 즉시 `cpu`/`int8`로 모델을 재로드하여 해당 음성 인식을 완료하고 `fallback_reason` 기록 | **통과** |
 | 10 | 파일 샌드박스 & 일정 CRUD (`test_tools_and_agent.py`) | `../`, `..\\`, 절대 경로, 드라이브 경로, 숨김 파일, 심볼릭 링크 탈출 차단 / 파일 크기 한도 / `TodoStore` CRUD 및 `todos.json` 영속성 | 비허용 경로 100% `ToolInputError` 차단, 일정 추가·완료·삭제 및 재로드 일치 | **통과** |
 | 11 | 에이전트 루프 & SSE 스트리밍 (`test_tools_and_agent.py`) | 웹 검색 예외 복구, 무한 `tool_calls` 최대 5회 제한, `POST /api/voice-chat/stream` SSE 이벤트 순서(`stt_done` → `tool_start` → `tool_end` → `answer`) 및 `GET /api/todos` 연동 | 예외 중단 없음, 도구 5회 실행 후 종료, SSE 순서 및 일정 반영 일치 | **통과** |
+| 12 | 실서버 + 실제 로컬 Ollama(`qwen2.5-coder:3b`) 브라우저 전 기능 E2E | `1280x800` 뷰포트에서 초기 4개 기능 카드 폴드 노출, 현재 날짜(`2026-12-29`) + 웹 검색 다중 호출 및 `.search-results-list` 스크롤, 날씨 검색, 자연어 일정 `추가 → 완료 → 삭제`, 좌측 패널 직접 CRUD, 무음 마이크 환각 억제, TTS 보이스 전환, `.txt` 다운로드(버튼 + 에이전트 명령), 기록 드로어·초기화 | 9개 전 기능 그룹 HTTP 오류 0건, 콘솔 오류 0건, 도구 호출 및 UI 갱신 일치 | **통과 (9/9 ALL PASS)** |
 
 ---
 
