@@ -15,6 +15,22 @@
   const textInput = document.getElementById("textInput");
   const sendBtn = document.getElementById("sendBtn");
 
+  // 캐릭터 스테이지 & 드로어 관련 요소
+  const characterStage = document.getElementById("characterStage");
+  const characterAvatarBtn = document.getElementById("characterAvatarBtn");
+  const characterStateText = document.getElementById("characterStateText");
+  const auraOuter = document.getElementById("auraOuter");
+  const auraInner = document.getElementById("auraInner");
+  const userSpeechPill = document.getElementById("userSpeechPill");
+  const lastUserText = document.getElementById("lastUserText");
+  const latestReplyBox = document.getElementById("latestReplyBox");
+  const latestReplyText = document.getElementById("latestReplyText");
+  const latestReplyMeta = document.getElementById("latestReplyMeta");
+  const historyToggleBtn = document.getElementById("historyToggleBtn");
+  const historyDrawer = document.getElementById("historyDrawer");
+  const closeHistoryBtn = document.getElementById("closeHistoryBtn");
+  const keyboardToggleBtn = document.getElementById("keyboardToggleBtn");
+
   const canvasCtx = levelCanvas.getContext("2d");
   const MIN_RECORD_MS = 350;
 
@@ -24,6 +40,7 @@
   let isBusy = false;
   let sttLoaded = false;
   let pullPollTimer = null;
+  let speakingResetTimer = null;
   let activeAbortController = null;
   let mediaRecorder = null;
   let mediaStream = null;
@@ -33,6 +50,57 @@
   let animFrameId = null;
   let timerId = null;
   let recordStartMs = 0;
+
+  /**
+   * 캐릭터 시각 상태 전환: 'idle' | 'listening' | 'thinking' | 'speaking'
+   */
+  function setCharacterState(state, caption) {
+    if (speakingResetTimer) {
+      clearTimeout(speakingResetTimer);
+      speakingResetTimer = null;
+    }
+    characterStage.dataset.state = state;
+    characterStage.className = `character-stage state-${state}`;
+
+    const defaultCaptions = {
+      idle: "대기 중 · 마이크를 눌러 말을 걸어보세요",
+      listening: "귀 기울여 듣고 있어요... 다 말씀하셨으면 마이크를 다시 눌러주세요",
+      thinking: "목소리를 분석하고 답변을 생각하고 있어요...",
+      speaking: "답변이 도착했어요! 이어서 말씀해 보세요",
+    };
+    characterStateText.textContent = caption || defaultCaptions[state] || defaultCaptions.idle;
+
+    if (state !== "listening") {
+      auraOuter.style.transform = "scale(1)";
+      auraInner.style.transform = "scale(1)";
+    }
+
+    if (state === "speaking") {
+      speakingResetTimer = setTimeout(() => {
+        if (!isRecording && !isBusy) {
+          setCharacterState("idle");
+        }
+      }, 3200);
+    }
+  }
+
+  function updateHistoryCount() {
+    const turnCount = Math.floor(conversation.length / 2);
+    historyToggleBtn.textContent = `대화 기록 (${turnCount})`;
+  }
+
+  function showUserUtterance(text) {
+    lastUserText.textContent = text;
+    userSpeechPill.classList.remove("hidden");
+  }
+
+  function showCharacterReply(reply, metaText = "") {
+    emptyState.classList.add("hidden");
+    latestReplyText.textContent = reply;
+    latestReplyMeta.textContent = metaText;
+    latestReplyBox.classList.remove("hidden");
+    setCharacterState("speaking");
+  }
 
   function setBanner(message, isError = false) {
     if (!message) {
@@ -49,6 +117,7 @@
   function setBusy(busy, label) {
     isBusy = busy;
     micBtn.disabled = busy;
+    characterAvatarBtn.disabled = busy;
     sendBtn.disabled = busy;
     textInput.disabled = busy;
     preloadBtn.disabled = busy || sttLoaded;
@@ -65,9 +134,6 @@
   }
 
   function appendMessage(role, content, metaText = "") {
-    if (emptyState && emptyState.parentNode) {
-      emptyState.remove();
-    }
     const wrapper = document.createElement("div");
     wrapper.className = `message ${role}`;
 
@@ -92,7 +158,7 @@
   function drawIdleLine() {
     const { width, height } = levelCanvas;
     canvasCtx.clearRect(0, 0, width, height);
-    canvasCtx.strokeStyle = "rgba(148, 163, 184, 0.3)";
+    canvasCtx.strokeStyle = "rgba(148, 163, 184, 0.28)";
     canvasCtx.lineWidth = 2;
     canvasCtx.beginPath();
     canvasCtx.moveTo(0, height / 2);
@@ -112,23 +178,30 @@
     const { width, height } = levelCanvas;
     canvasCtx.clearRect(0, 0, width, height);
 
-    const barCount = 36;
+    const barCount = 28;
     const gap = 3;
     const barWidth = Math.max(2, (width - gap * (barCount - 1)) / barCount);
     const step = Math.max(1, Math.floor(bufferLen / barCount));
 
+    let energySum = 0;
     for (let i = 0; i < barCount; i++) {
       let sum = 0;
       for (let j = 0; j < step; j++) {
         sum += data[i * step + j] || 0;
       }
       const norm = sum / step / 255;
+      energySum += norm;
       const barH = Math.max(4, norm * (height - 6));
       const x = i * (barWidth + gap);
       const y = (height - barH) / 2;
-      canvasCtx.fillStyle = `rgba(239, 68, 68, ${0.45 + norm * 0.55})`;
+      canvasCtx.fillStyle = `rgba(251, 113, 133, ${0.45 + norm * 0.55})`;
       canvasCtx.fillRect(x, y, barWidth, barH);
     }
+
+    // 캐릭터 주변 오라가 실시간 목소리 크기에 맞춰 숨쉬듯 반응
+    const avgEnergy = energySum / barCount;
+    auraOuter.style.transform = `scale(${(1 + avgEnergy * 0.42).toFixed(3)})`;
+    auraInner.style.transform = `scale(${(1 + avgEnergy * 0.26).toFixed(3)})`;
 
     animFrameId = requestAnimationFrame(drawAudioLevel);
   }
@@ -220,7 +293,8 @@
       cleanupAudioStream();
 
       if (elapsedMs < MIN_RECORD_MS || blob.size === 0) {
-        setBanner("녹음이 너무 짧습니다. 버튼을 누른 뒤 말씀하고 종료를 눌러 주세요.", true);
+        setCharacterState("idle");
+        setBanner("녹음이 너무 짧습니다. 마이크를 누른 뒤 말씀하고 종료를 눌러 주세요.", true);
         return;
       }
       sendVoiceBlob(blob);
@@ -230,7 +304,8 @@
     isRecording = true;
     micBtn.classList.add("recording");
     micBtn.setAttribute("aria-label", "녹음 종료");
-    micLabel.textContent = "종료";
+    micLabel.textContent = "전송";
+    setCharacterState("listening");
 
     recordStartMs = Date.now();
     timerId = setInterval(() => {
@@ -250,10 +325,19 @@
     }
   }
 
+  function toggleRecording() {
+    if (isRecording) {
+      stopRecording();
+    } else {
+      startRecording();
+    }
+  }
+
   async function sendVoiceBlob(blob) {
     const controller = new AbortController();
     activeAbortController = controller;
-    setBusy(true, "음성을 인식하고 답변을 생성하는 중입니다...");
+    setCharacterState("thinking");
+    setBusy(true, "음성을 인식하고 캐릭터가 답변을 생성하는 중입니다...");
 
     const ext = blob.type.includes("ogg") ? "ogg" : blob.type.includes("mp4") ? "m4a" : "webm";
     const formData = new FormData();
@@ -272,30 +356,35 @@
       }
 
       if (data.empty_speech) {
+        setCharacterState("idle");
         setBanner("음성이 감지되지 않았습니다. 조금 더 크게 말씀해 주세요.", true);
         return;
       }
 
+      showUserUtterance(data.transcript);
+
       if (data.llm_error) {
         appendMessage("user", data.transcript, `음성 인식 ${data.stt_elapsed_sec}s (답변 실패)`);
+        setCharacterState("idle");
         setBanner(data.llm_error, true);
         refreshHealth();
         return;
       }
 
+      const metaText = `${data.model || "LLM"} · STT ${data.stt_elapsed_sec}s · LLM ${data.llm_elapsed_sec}s`;
       conversation.push({ role: "user", content: data.transcript });
       appendMessage("user", data.transcript, `음성 인식 ${data.stt_elapsed_sec}s`);
 
       conversation.push({ role: "assistant", content: data.reply });
-      appendMessage(
-        "assistant",
-        data.reply,
-        `${data.model || "LLM"} · STT ${data.stt_elapsed_sec}s · LLM ${data.llm_elapsed_sec}s`
-      );
+      appendMessage("assistant", data.reply, metaText);
+      updateHistoryCount();
+
+      showCharacterReply(data.reply, metaText);
       setBanner("");
       refreshHealth();
     } catch (err) {
       if (err.name === "AbortError") return;
+      setCharacterState("idle");
       setBanner(err.message || "처리 중 오류가 발생했습니다.", true);
     } finally {
       if (activeAbortController === controller) {
@@ -311,10 +400,12 @@
 
     const controller = new AbortController();
     activeAbortController = controller;
+    setCharacterState("thinking", "질문을 읽고 답변을 생각하고 있어요...");
     setBusy(true, "답변을 생성하는 중입니다...");
 
     const nextConversation = [...conversation, { role: "user", content: trimmed }];
     const userNode = appendMessage("user", trimmed, "텍스트 입력");
+    showUserUtterance(trimmed);
     textInput.value = "";
 
     try {
@@ -329,25 +420,28 @@
         throw new Error(data.detail || `요청 실패 (HTTP ${res.status})`);
       }
 
+      const metaText = `${data.model || "LLM"} · LLM ${data.llm_elapsed_sec}s`;
       conversation = [...nextConversation, { role: "assistant", content: data.reply }];
-      appendMessage("assistant", data.reply, `${data.model || "LLM"} · LLM ${data.llm_elapsed_sec}s`);
+      appendMessage("assistant", data.reply, metaText);
+      updateHistoryCount();
+
+      showCharacterReply(data.reply, metaText);
       setBanner("");
     } catch (err) {
       if (err.name === "AbortError") return;
-      // 실패 시 화면의 미완성 말풍선을 제거하고 입력창에 텍스트 복원
       if (userNode && userNode.parentNode) {
         userNode.remove();
       }
-      if (conversation.length === 0 && emptyState && !emptyState.parentNode) {
-        chatContainer.appendChild(emptyState);
-      }
+      setCharacterState("idle");
       textInput.value = trimmed;
       setBanner(err.message || "답변 생성 중 오류가 발생했습니다.", true);
     } finally {
       if (activeAbortController === controller) {
         activeAbortController = null;
         setBusy(false);
-        textInput.focus();
+        if (!textForm.classList.contains("collapsed")) {
+          textInput.focus();
+        }
       }
     }
   }
@@ -416,25 +510,38 @@
     }
   }
 
-  micBtn.addEventListener("click", () => {
-    if (isRecording) {
-      stopRecording();
-    } else {
-      startRecording();
-    }
-  });
-
-  textForm.addEventListener("submit", (e) => {
-    e.preventDefault();
-    sendTextMessage(textInput.value);
-  });
-
   function ensurePullPolling() {
     if (pullPollTimer) return;
     pullPollTimer = setInterval(() => {
       refreshHealth();
     }, 2500);
   }
+
+  micBtn.addEventListener("click", toggleRecording);
+  characterAvatarBtn.addEventListener("click", toggleRecording);
+
+  keyboardToggleBtn.addEventListener("click", () => {
+    const collapsed = textForm.classList.toggle("collapsed");
+    keyboardToggleBtn.textContent = collapsed ? "키보드 입력" : "입력창 닫기";
+    if (!collapsed) {
+      textInput.focus();
+    }
+  });
+
+  historyToggleBtn.addEventListener("click", () => {
+    const hidden = historyDrawer.classList.toggle("hidden");
+    historyToggleBtn.setAttribute("aria-expanded", String(!hidden));
+  });
+
+  closeHistoryBtn.addEventListener("click", () => {
+    historyDrawer.classList.add("hidden");
+    historyToggleBtn.setAttribute("aria-expanded", "false");
+  });
+
+  textForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    sendTextMessage(textInput.value);
+  });
 
   pullLlmBtn.addEventListener("click", async () => {
     if (isBusy || isRecording) return;
@@ -460,6 +567,7 @@
 
   preloadBtn.addEventListener("click", async () => {
     if (isBusy || isRecording) return;
+    setCharacterState("thinking", "음성 인식 모델을 준비하고 있어요...");
     setBusy(true, "STT 모델을 메모리에 미리 불러오는 중입니다 (최초 1회 다운로드 포함)...");
     try {
       const res = await fetch("/api/stt/preload", { method: "POST" });
@@ -473,6 +581,7 @@
     } catch (err) {
       setBanner(err.message || "STT 모델 로드에 실패했습니다.", true);
     } finally {
+      setCharacterState("idle");
       setBusy(false);
     }
   });
@@ -486,9 +595,14 @@
     }
     conversation = [];
     chatContainer.innerHTML = "";
-    if (emptyState) {
-      chatContainer.appendChild(emptyState);
-    }
+    userSpeechPill.classList.add("hidden");
+    lastUserText.textContent = "";
+    latestReplyBox.classList.add("hidden");
+    latestReplyText.textContent = "";
+    latestReplyMeta.textContent = "";
+    emptyState.classList.remove("hidden");
+    updateHistoryCount();
+    setCharacterState("idle");
     setBanner("");
   });
 
@@ -505,5 +619,6 @@
   });
 
   drawIdleLine();
+  updateHistoryCount();
   refreshHealth();
 })();
