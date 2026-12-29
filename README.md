@@ -41,14 +41,27 @@ voice-chat-demo/
    Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
    .\scripts\setup_windows.ps1
    ```
-4. 서버와 Cloudflare Tunnel을 동시에 실행합니다:
+4. 서버와 터널을 동시에 실행합니다:
    ```powershell
+   # Cloudflare Tunnel 사용 시 (기본)
    .\scripts\start_windows.ps1
+
+   # 학교/회사망에서 trycloudflare.com이 차단된 경우 Pinggy SSH 터널 사용
+   .\scripts\start_windows.ps1 -Tunnel pinggy
+
+   # 이미 별도 창에서 터널을 띄워둔 경우 서버만 실행
+   .\scripts\start_windows.ps1 -NoTunnel
    ```
-5. 새로 열린 `cloudflared` 창에 출력되는 **`https://xxxx.trycloudflare.com`** 주소를 복사해 시연용으로 공유합니다.
+5. 새로 열린 터널 창에 출력되는 **`https://...`** 주소를 복사해 시연용으로 공유합니다.
    - HTTPS 주소이므로 외부 PC·스마트폰에서도 브라우저 마이크 권한이 정상 동작합니다.
 
-> 터널 없이 로컬에서만 확인하려면: `.\scripts\start_windows.ps1 -NoTunnel`
+## 로컬 E2E 테스트 실행
+
+```bash
+python -m venv .venv
+# Windows: .\.venv\Scripts\python.exe tests\test_e2e.py
+./.venv/bin/python tests/test_e2e.py
+```
 
 ## 시연 전 팁
 

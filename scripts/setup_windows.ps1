@@ -1,12 +1,48 @@
 ﻿$ErrorActionPreference = "Stop"
+$ProjectRoot = Split-Path -Parent $PSScriptRoot
+Set-Location $ProjectRoot
 
-Write-Host "=== 1. Python 가상환경 확인 ===" -ForegroundColor Cyan
-if (-not (Get-Command python -ErrorAction SilentlyContinue)) {
-    throw "Python이 설치되어 있지 않습니다. Python 3.10~3.12를 설치해 주세요."
+function Resolve-SupportedPython {
+    # faster-whisper / onnxruntime wheel이 안정적으로 지원되는 Python 3.12 -> 3.11 -> 3.10 -> 3.13 우선 탐색
+    if (Get-Command py -ErrorAction SilentlyContinue) {
+        foreach ($ver in @("3.12", "3.11", "3.10", "3.13")) {
+            try {
+                $null = & py "-$ver" -c "import sys; assert (3, 10) <= sys.version_info[:2] <= (3, 13)" 2>$null
+                if ($LASTEXITCODE -eq 0) {
+                    return @("py", "-$ver")
+                }
+            } catch {}
+        }
+    }
+
+    if (Get-Command python -ErrorAction SilentlyContinue) {
+        $verStr = & python -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')" 2>$null
+        if ($verStr -in @("3.10", "3.11", "3.12", "3.13")) {
+            return @("python")
+        }
+        throw "현재 기본 Python 버전($verStr)은 onnxruntime/faster-whisper가 지원하지 않습니다. 'winget install -e --id Python.Python.3.12' 설치 후 다시 실행해 주세요."
+    }
+
+    throw "Python이 설치되어 있지 않습니다. Python 3.11 또는 3.12를 설치해 주세요."
 }
 
-if (-not (Test-Path ".venv")) {
-    python -m venv .venv
+Write-Host "=== 1. Python 가상환경 확인 (3.10~3.13) ===" -ForegroundColor Cyan
+$pyCmd = Resolve-SupportedPython
+
+if (Test-Path ".\.venv\Scripts\python.exe") {
+    $venvVer = & .\.venv\Scripts\python.exe -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')" 2>$null
+    if ($venvVer -notin @("3.10", "3.11", "3.12", "3.13")) {
+        Write-Host "기존 .venv 버전($venvVer)이 호환되지 않아 재생성합니다..." -ForegroundColor Yellow
+        Remove-Item -Recurse -Force ".venv"
+    }
+}
+
+if (-not (Test-Path ".\.venv\Scripts\python.exe")) {
+    if ($pyCmd.Length -gt 1) {
+        & $pyCmd[0] $pyCmd[1] -m venv .venv
+    } else {
+        & $pyCmd[0] -m venv .venv
+    }
 }
 
 Write-Host "=== 2. 의존성 설치 ===" -ForegroundColor Cyan
@@ -29,12 +65,11 @@ if (Get-Command ollama -ErrorAction SilentlyContinue) {
     Write-Host "설치 후 실행: ollama pull qwen2.5:7b" -ForegroundColor Yellow
 }
 
-Write-Host "=== 5. cloudflared 확인 ===" -ForegroundColor Cyan
+Write-Host "=== 5. 터널 도구 확인 ===" -ForegroundColor Cyan
 if (Get-Command cloudflared -ErrorAction SilentlyContinue) {
     Write-Host "cloudflared 설치 확인됨." -ForegroundColor Green
 } else {
-    Write-Host "cloudflared가 설치되어 있지 않습니다." -ForegroundColor Yellow
-    Write-Host "설치: winget install --id Cloudflare.cloudflared" -ForegroundColor Yellow
+    Write-Host "cloudflared 미설치 (설치: winget install --id Cloudflare.cloudflared 또는 start_windows.ps1 -Tunnel pinggy 사용)" -ForegroundColor Yellow
 }
 
 Write-Host "`n설정 완료! 실행하려면: .\scripts\start_windows.ps1" -ForegroundColor Green

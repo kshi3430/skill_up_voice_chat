@@ -1,14 +1,141 @@
 from __future__ import annotations
 
+import gc
+import io
+import itertools
 import logging
+import os
+import sys
 import threading
 import time
 from dataclasses import dataclass
-from typing import Optional
+from pathlib import Path
+from typing import Any, Optional
+
+import av
+import numpy as np
 
 from app.config import settings
 
 logger = logging.getLogger(__name__)
+
+# Windows os.add_dll_directory 핸들이 GC로 해제되지 않도록 모듈 전역에 유지
+_WINDOWS_DLL_HANDLES: list[Any] = []
+_WINDOWS_DLL_REGISTERED = False
+
+
+def _register_windows_cuda_dlls() -> None:
+    """pip로 설치된 nvidia-cublas-cu12 / nvidia-cudnn-cu12 DLL 경로를 자동 등록."""
+    global _WINDOWS_DLL_REGISTERED
+    if _WINDOWS_DLL_REGISTERED or sys.platform != "win32":
+        return
+    _WINDOWS_DLL_REGISTERED = True
+
+    candidate_bins: list[Path] = []
+    for entry in sys.path:
+        if not entry:
+            continue
+        nvidia_root = Path(entry) / "nvidia"
+        if nvidia_root.is_dir():
+            for bin_dir in nvidia_root.glob("*/bin"):
+                if bin_dir.is_dir():
+                    candidate_bins.append(bin_dir.resolve())
+
+    if not candidate_bins:
+        return
+
+    current_path = os.environ.get("PATH", "")
+    added_paths: list[str] = []
+    for bin_dir in candidate_bins:
+        bin_str = str(bin_dir)
+        if hasattr(os, "add_dll_directory"):
+            try:
+                handle = os.add_dll_directory(bin_str)
+                _WINDOWS_DLL_HANDLES.append(handle)
+            except OSError:
+                pass
+        if bin_str not in current_path:
+            added_paths.append(bin_str)
+
+    if added_paths:
+        os.environ["PATH"] = os.pathsep.join([*added_paths, current_path])
+        logger.info("Registered Windows NVIDIA DLL directories: %s", added_paths)
+
+
+class AudioDecodeError(ValueError):
+    """업로드된 오디오 바이트를 디코딩할 수 없을 때 발생하는 예외."""
+
+
+def decode_audio_bytes(raw_bytes: bytes, sampling_rate: int = 16000) -> np.ndarray:
+    """PyAV 버전(12~18+)에 관계없이 오디오 바이트를 16kHz mono float32 파형으로 디코딩.
+
+    faster-whisper 내장 decode_audio()는 av.open(..., metadata_errors="ignore")를 고정 호출해
+    최신 PyAV(av>=14~18)에서 TypeError가 발생하므로 직접 안전하게 디코딩해 ndarray로 전달한다.
+    """
+    if not raw_bytes:
+        raise AudioDecodeError("빈 오디오 데이터입니다.")
+
+    buf = io.BytesIO(raw_bytes)
+    try:
+        try:
+            container = av.open(buf, mode="r", metadata_errors="ignore")
+        except TypeError:
+            buf.seek(0)
+            container = av.open(buf, mode="r")
+    except Exception as exc:
+        raise AudioDecodeError("오디오 형식을 읽을 수 없거나 녹음이 너무 짧습니다.") from exc
+
+    resampler = av.audio.resampler.AudioResampler(
+        format="s16",
+        layout="mono",
+        rate=sampling_rate,
+    )
+    chunks: list[np.ndarray] = []
+
+    try:
+        with container:
+            if not container.streams.audio:
+                raise AudioDecodeError("오디오 트랙이 포함되어 있지 않습니다.")
+
+            fifo = av.audio.fifo.AudioFifo()
+            iterator = iter(container.decode(audio=0))
+
+            def _safe_frames():
+                while True:
+                    try:
+                        yield next(iterator)
+                    except StopIteration:
+                        break
+                    except av.FFmpegError:
+                        continue
+
+            def _grouped_frames():
+                for frame in _safe_frames():
+                    frame.pts = None
+                    fifo.write(frame)
+                    if fifo.samples >= 500000:
+                        yield fifo.read()
+                if fifo.samples > 0:
+                    yield fifo.read()
+
+            for frame in itertools.chain(_grouped_frames(), [None]):
+                for resampled in resampler.resample(frame):
+                    arr = resampled.to_ndarray()
+                    if arr.size > 0:
+                        chunks.append(arr.reshape(-1))
+    except AudioDecodeError:
+        raise
+    except Exception as exc:
+        raise AudioDecodeError("오디오 디코딩 중 오류가 발생했습니다. 다시 녹음해 주세요.") from exc
+    finally:
+        del resampler
+        gc.collect()
+
+    if not chunks:
+        return np.zeros((0,), dtype=np.float32)
+
+    pcm = np.concatenate(chunks).astype(np.float32) / 32768.0
+    return pcm
 
 
 @dataclass
@@ -20,7 +147,7 @@ class TranscriptionResult:
 
 
 class STTService:
-    """faster-whisper 기반 음성 인식 서비스 (GPU 자동 감지 및 지연 로딩)."""
+    """faster-whisper 기반 음성 인식 서비스 (GPU 자동 감지, DLL 등록 및 CPU 자동 폴백)."""
 
     def __init__(self) -> None:
         self._model = None
@@ -28,8 +155,14 @@ class STTService:
         self._resolved_device: Optional[str] = None
         self._resolved_compute_type: Optional[str] = None
         self._load_error: Optional[str] = None
+        self._fallback_reason: Optional[str] = None
 
-    def _resolve_device(self) -> tuple[str, str]:
+    def _resolve_device(self, force_cpu: bool = False) -> tuple[str, str]:
+        _register_windows_cuda_dlls()
+
+        if force_cpu:
+            return "cpu", "int8"
+
         device = settings.whisper_device.lower()
         compute_type = settings.whisper_compute_type.lower()
 
@@ -47,36 +180,71 @@ class STTService:
 
         return device, compute_type
 
+    def _instantiate_whisper(self, device: str, compute_type: str):
+        from faster_whisper import WhisperModel
+
+        try:
+            return WhisperModel(
+                settings.whisper_model,
+                device=device,
+                compute_type=compute_type,
+            )
+        except Exception as exc:
+            # 시연 현장에서 외부 네트워크(Hugging Face)가 막혔을 때 로컬 캐시 전용 모드로 재시도
+            logger.warning(
+                "Whisper load failed online (%s). Retrying with local_files_only=True.",
+                exc,
+            )
+            try:
+                return WhisperModel(
+                    settings.whisper_model,
+                    device=device,
+                    compute_type=compute_type,
+                    local_files_only=True,
+                )
+            except Exception:
+                raise exc
+
+    def _load_model_locked(self, force_cpu: bool = False) -> None:
+        device, compute_type = self._resolve_device(force_cpu=force_cpu)
+        logger.info(
+            "Loading Whisper model=%s device=%s compute_type=%s",
+            settings.whisper_model,
+            device,
+            compute_type,
+        )
+        try:
+            self._model = self._instantiate_whisper(device=device, compute_type=compute_type)
+            self._resolved_device = device
+            self._resolved_compute_type = compute_type
+            self._load_error = None
+        except Exception as exc:
+            # CUDA 로드 실패 시 자동으로 CPU int8 폴백 (명시적으로 cuda를 강제한 경우도 시연 중단을 막기 위해 폴백)
+            if device == "cuda" and not force_cpu:
+                logger.warning(
+                    "CUDA Whisper load failed (%s). Falling back to CPU int8.",
+                    exc,
+                )
+                self._fallback_reason = f"CUDA 로드 실패로 CPU 전환됨: {exc}"
+                self._model = self._instantiate_whisper(device="cpu", compute_type="int8")
+                self._resolved_device = "cpu"
+                self._resolved_compute_type = "int8"
+                self._load_error = None
+                return
+
+            self._load_error = str(exc)
+            logger.exception("Failed to load Whisper model")
+            raise
+
     def ensure_loaded(self) -> None:
         if self._model is not None:
             return
         with self._lock:
             if self._model is not None:
                 return
-            try:
-                from faster_whisper import WhisperModel
+            self._load_model_locked(force_cpu=False)
 
-                device, compute_type = self._resolve_device()
-                logger.info(
-                    "Loading Whisper model=%s device=%s compute_type=%s",
-                    settings.whisper_model,
-                    device,
-                    compute_type,
-                )
-                self._model = WhisperModel(
-                    settings.whisper_model,
-                    device=device,
-                    compute_type=compute_type,
-                )
-                self._resolved_device = device
-                self._resolved_compute_type = compute_type
-                self._load_error = None
-            except Exception as exc:
-                self._load_error = str(exc)
-                logger.exception("Failed to load Whisper model")
-                raise
-
-    def status(self) -> dict:
+    def status(self) -> dict[str, Any]:
         device, compute_type = (
             (self._resolved_device, self._resolved_compute_type)
             if self._resolved_device
@@ -89,29 +257,69 @@ class STTService:
             "compute_type": compute_type,
             "language": settings.whisper_language or "auto",
             "error": self._load_error,
+            "fallback_reason": self._fallback_reason,
         }
 
-    def transcribe_file(self, file_path: str) -> TranscriptionResult:
-        self.ensure_loaded()
+    def _run_transcribe_locked(self, waveform: np.ndarray) -> tuple[str, str, float]:
         assert self._model is not None
-
-        start = time.perf_counter()
         language = settings.whisper_language or None
         segments, info = self._model.transcribe(
-            file_path,
+            waveform,
             language=language,
             beam_size=5,
             vad_filter=True,
             vad_parameters={"min_silence_duration_ms": 500},
         )
+        # segments는 제너레이터이므로 실제 CTranslate2 연산(및 CUDA DLL 호출)은 순회 시 실행됨
         text = " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
+        detected_lang = getattr(info, "language", settings.whisper_language or "unknown")
+        duration_sec = float(getattr(info, "duration", len(waveform) / 16000.0))
+        return text, detected_lang, duration_sec
+
+    def transcribe_bytes(self, raw_bytes: bytes) -> TranscriptionResult:
+        start = time.perf_counter()
+        waveform = decode_audio_bytes(raw_bytes, sampling_rate=16000)
+        duration_sec = len(waveform) / 16000.0
+
+        # 0.15초 미만이거나 완전 무음인 오디오는 모델 호출 없이 빈 결과 반환 (무음 환각 방지)
+        if len(waveform) < 2400 or float(np.max(np.abs(waveform))) < 1e-4:
+            return TranscriptionResult(
+                text="",
+                language=settings.whisper_language or "unknown",
+                duration_sec=duration_sec,
+                elapsed_sec=time.perf_counter() - start,
+            )
+
+        self.ensure_loaded()
+
+        with self._lock:
+            try:
+                text, detected_lang, duration_sec = self._run_transcribe_locked(waveform)
+            except RuntimeError as exc:
+                # 첫 추론 시점에 cublas/cudnn DLL 누락 등으로 실패하면 즉시 CPU로 재로드 후 재시도
+                if self._resolved_device == "cuda":
+                    logger.warning(
+                        "CUDA inference failed (%s). Reloading Whisper on CPU int8 and retrying.",
+                        exc,
+                    )
+                    self._fallback_reason = f"CUDA 추론 오류로 CPU 전환됨: {exc}"
+                    self._model = None
+                    self._load_model_locked(force_cpu=True)
+                    text, detected_lang, duration_sec = self._run_transcribe_locked(waveform)
+                else:
+                    raise
+
         elapsed = time.perf_counter() - start
         return TranscriptionResult(
             text=text,
-            language=getattr(info, "language", settings.whisper_language or "unknown"),
-            duration_sec=float(getattr(info, "duration", 0.0)),
+            language=detected_lang,
+            duration_sec=duration_sec,
             elapsed_sec=elapsed,
         )
+
+    def transcribe_file(self, file_path: str) -> TranscriptionResult:
+        raw_bytes = Path(file_path).read_bytes()
+        return self.transcribe_bytes(raw_bytes)
 
 
 stt_service = STTService()

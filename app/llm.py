@@ -23,21 +23,30 @@ class LLMServiceError(RuntimeError):
     """LLM(Ollama) 호출 실패 시 사용자 안내 가능한 오류."""
 
 
+def _is_model_matched(target: str, installed_names: list[str]) -> bool:
+    target_norm = target.strip()
+    for name in installed_names:
+        if name == target_norm:
+            return True
+        # 'llama3.2' 설정 시 'llama3.2:latest'와 매칭 허용
+        if ":" not in target_norm and name == f"{target_norm}:latest":
+            return True
+    return False
+
+
 class LLMService:
     """Ollama HTTP API 기반 대화 서비스."""
 
     async def check_health(self) -> dict[str, Any]:
         url = f"{settings.ollama_base_url}/api/tags"
         try:
-            async with httpx.AsyncClient(timeout=3.0) as client:
+            # trust_env=False: 시스템/VPN 프록시 환경변수가 로컬 Ollama(127.0.0.1) 요청을 가로채지 않도록 방지
+            async with httpx.AsyncClient(timeout=3.0, trust_env=False) as client:
                 resp = await client.get(url)
                 resp.raise_for_status()
                 data = resp.json()
-            models = [m.get("name", "") for m in data.get("models", [])]
-            target_ready = any(
-                name == settings.ollama_model or name.startswith(f"{settings.ollama_model}:")
-                for name in models
-            )
+            models = [m.get("name", "") for m in data.get("models", []) if m.get("name")]
+            target_ready = _is_model_matched(settings.ollama_model, models)
             return {
                 "reachable": True,
                 "model": settings.ollama_model,
@@ -75,7 +84,10 @@ class LLMService:
         start = time.perf_counter()
 
         try:
-            async with httpx.AsyncClient(timeout=settings.ollama_timeout_sec) as client:
+            async with httpx.AsyncClient(
+                timeout=settings.ollama_timeout_sec,
+                trust_env=False,
+            ) as client:
                 resp = await client.post(url, json=payload)
                 resp.raise_for_status()
                 data = resp.json()
@@ -95,9 +107,12 @@ class LLMService:
             raise LLMServiceError(
                 "Ollama 서버에 연결할 수 없습니다. Ollama가 실행 중인지 확인해 주세요."
             ) from exc
+        except ValueError as exc:
+            logger.warning("Invalid JSON from Ollama")
+            raise LLMServiceError("대화 모델 서버가 올바르지 않은 응답 형식을 반환했습니다.") from exc
 
-        message = data.get("message") or {}
-        reply = (message.get("content") or "").strip()
+        message = data.get("message") if isinstance(data, dict) else None
+        reply = ((message or {}).get("content") or "").strip() if isinstance(message, dict) else ""
         if not reply:
             raise LLMServiceError("대화 모델이 빈 응답을 반환했습니다.")
 

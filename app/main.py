@@ -2,12 +2,10 @@ from __future__ import annotations
 
 import json
 import logging
-import os
-import tempfile
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -15,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from app.config import settings
 from app.llm import LLMServiceError, llm_service
-from app.stt import stt_service
+from app.stt import AudioDecodeError, stt_service
 
 logging.basicConfig(
     level=logging.INFO,
@@ -26,9 +24,7 @@ logger = logging.getLogger(__name__)
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 
-ALLOWED_AUDIO_SUFFIXES = {".webm", ".wav", ".mp3", ".m4a", ".ogg", ".flac", ".mp4"}
-
-app = FastAPI(title="Voice Chat Demo", version="0.1.0")
+app = FastAPI(title="Voice Chat Demo", version="0.2.0")
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
@@ -39,25 +35,6 @@ class ChatMessage(BaseModel):
 
 class ChatRequest(BaseModel):
     messages: list[ChatMessage] = Field(..., min_length=1)
-
-
-def _guess_suffix(filename: str | None, content_type: str | None) -> str:
-    if filename:
-        ext = Path(filename).suffix.lower()
-        if ext in ALLOWED_AUDIO_SUFFIXES:
-            return ext
-    ctype = (content_type or "").lower()
-    if "webm" in ctype:
-        return ".webm"
-    if "wav" in ctype:
-        return ".wav"
-    if "ogg" in ctype:
-        return ".ogg"
-    if "mp4" in ctype or "m4a" in ctype:
-        return ".m4a"
-    if "mpeg" in ctype or "mp3" in ctype:
-        return ".mp3"
-    return ".webm"
 
 
 def _parse_history(raw_history: str) -> list[dict[str, str]]:
@@ -86,6 +63,11 @@ async def index() -> FileResponse:
     return FileResponse(STATIC_DIR / "index.html")
 
 
+@app.get("/favicon.ico", include_in_schema=False)
+async def favicon() -> Response:
+    return Response(status_code=204)
+
+
 @app.get("/api/health")
 async def health() -> dict:
     ollama_status = await llm_service.check_health()
@@ -101,6 +83,7 @@ async def preload_stt() -> dict:
     try:
         await run_in_threadpool(stt_service.ensure_loaded)
     except Exception as exc:
+        logger.exception("STT preload failed")
         raise HTTPException(status_code=500, detail=f"STT 모델 로드 실패: {exc}") from exc
     return {"status": "ok", "stt": stt_service.status()}
 
@@ -125,10 +108,11 @@ async def voice_chat(
     audio: UploadFile = File(...),
     history: str = Form("[]"),
 ) -> dict:
-    suffix = _guess_suffix(audio.filename, audio.content_type)
     parsed_history = _parse_history(history)
 
     raw_bytes = await audio.read(settings.max_audio_bytes + 1)
+    await audio.close()
+
     if len(raw_bytes) == 0:
         raise HTTPException(status_code=400, detail="빈 오디오 파일입니다.")
     if len(raw_bytes) > settings.max_audio_bytes:
@@ -137,29 +121,20 @@ async def voice_chat(
             detail=f"오디오 파일이 너무 큽니다. 최대 {settings.max_audio_bytes // (1024 * 1024)}MB까지 가능합니다.",
         )
 
-    tmp_path: str | None = None
     try:
-        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-            tmp.write(raw_bytes)
-            tmp_path = tmp.name
-
-        try:
-            stt_result = await run_in_threadpool(stt_service.transcribe_file, tmp_path)
-        except Exception as exc:
-            logger.exception("STT failed")
-            raise HTTPException(status_code=500, detail=f"음성 인식 처리 중 오류가 발생했습니다: {exc}") from exc
-    finally:
-        if tmp_path and os.path.exists(tmp_path):
-            try:
-                os.remove(tmp_path)
-            except OSError:
-                logger.warning("Failed to remove temporary audio file")
+        stt_result = await run_in_threadpool(stt_service.transcribe_bytes, raw_bytes)
+    except AudioDecodeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("STT failed")
+        raise HTTPException(status_code=500, detail=f"음성 인식 처리 중 오류가 발생했습니다: {exc}") from exc
 
     if not stt_result.text:
         return {
             "empty_speech": True,
             "transcript": "",
             "reply": "",
+            "llm_error": None,
             "language": stt_result.language,
             "audio_duration_sec": round(stt_result.duration_sec, 2),
             "stt_elapsed_sec": round(stt_result.elapsed_sec, 2),
@@ -170,12 +145,24 @@ async def voice_chat(
     try:
         chat_result = await llm_service.chat(conversation)
     except LLMServiceError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        # STT 인식 결과는 보존해서 프론트엔드에서 사용자가 말한 내용은 확인할 수 있도록 반환
+        return {
+            "empty_speech": False,
+            "transcript": stt_result.text,
+            "reply": "",
+            "llm_error": str(exc),
+            "language": stt_result.language,
+            "audio_duration_sec": round(stt_result.duration_sec, 2),
+            "stt_elapsed_sec": round(stt_result.elapsed_sec, 2),
+            "llm_elapsed_sec": 0.0,
+            "model": settings.ollama_model,
+        }
 
     return {
         "empty_speech": False,
         "transcript": stt_result.text,
         "reply": chat_result.reply,
+        "llm_error": None,
         "language": stt_result.language,
         "audio_duration_sec": round(stt_result.duration_sec, 2),
         "stt_elapsed_sec": round(stt_result.elapsed_sec, 2),

@@ -15,11 +15,14 @@
   const sendBtn = document.getElementById("sendBtn");
 
   const canvasCtx = levelCanvas.getContext("2d");
+  const MIN_RECORD_MS = 350;
 
   /** @type {{ role: "user" | "assistant", content: string }[]} */
   let conversation = [];
   let isRecording = false;
   let isBusy = false;
+  let sttLoaded = false;
+  let activeAbortController = null;
   let mediaRecorder = null;
   let mediaStream = null;
   let audioChunks = [];
@@ -46,6 +49,7 @@
     micBtn.disabled = busy;
     sendBtn.disabled = busy;
     textInput.disabled = busy;
+    preloadBtn.disabled = busy || sttLoaded;
     if (busy && label) {
       setBanner(label, false);
     }
@@ -80,6 +84,7 @@
 
     chatContainer.appendChild(wrapper);
     chatContainer.scrollTop = chatContainer.scrollHeight;
+    return wrapper;
   }
 
   function drawIdleLine() {
@@ -173,7 +178,7 @@
     setBanner("");
     try {
       mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    } catch (err) {
+    } catch {
       setBanner("마이크 권한이 필요합니다. 브라우저 주소창에서 마이크를 허용해 주세요.", true);
       return;
     }
@@ -189,10 +194,16 @@
     }
 
     audioChunks = [];
-    const mimeType = pickMimeType();
-    mediaRecorder = mimeType
-      ? new MediaRecorder(mediaStream, { mimeType })
-      : new MediaRecorder(mediaStream);
+    try {
+      const mimeType = pickMimeType();
+      mediaRecorder = mimeType
+        ? new MediaRecorder(mediaStream, { mimeType })
+        : new MediaRecorder(mediaStream);
+    } catch {
+      cleanupAudioStream();
+      setBanner("이 브라우저에서 오디오 녹음기를 초기화할 수 없습니다.", true);
+      return;
+    }
 
     mediaRecorder.ondataavailable = (event) => {
       if (event.data && event.data.size > 0) {
@@ -201,12 +212,16 @@
     };
 
     mediaRecorder.onstop = () => {
+      const elapsedMs = Date.now() - recordStartMs;
       const type = mediaRecorder.mimeType || "audio/webm";
       const blob = new Blob(audioChunks, { type });
       cleanupAudioStream();
-      if (blob.size > 0) {
-        sendVoiceBlob(blob);
+
+      if (elapsedMs < MIN_RECORD_MS || blob.size === 0) {
+        setBanner("녹음이 너무 짧습니다. 버튼을 누른 뒤 말씀하고 종료를 눌러 주세요.", true);
+        return;
       }
+      sendVoiceBlob(blob);
     };
 
     mediaRecorder.start();
@@ -234,7 +249,10 @@
   }
 
   async function sendVoiceBlob(blob) {
+    const controller = new AbortController();
+    activeAbortController = controller;
     setBusy(true, "음성을 인식하고 답변을 생성하는 중입니다...");
+
     const ext = blob.type.includes("ogg") ? "ogg" : blob.type.includes("mp4") ? "m4a" : "webm";
     const formData = new FormData();
     formData.append("audio", blob, `recording.${ext}`);
@@ -244,6 +262,7 @@
       const res = await fetch("/api/voice-chat", {
         method: "POST",
         body: formData,
+        signal: controller.signal,
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -252,6 +271,13 @@
 
       if (data.empty_speech) {
         setBanner("음성이 감지되지 않았습니다. 조금 더 크게 말씀해 주세요.", true);
+        return;
+      }
+
+      if (data.llm_error) {
+        appendMessage("user", data.transcript, `음성 인식 ${data.stt_elapsed_sec}s (답변 실패)`);
+        setBanner(data.llm_error, true);
+        refreshHealth();
         return;
       }
 
@@ -267,9 +293,13 @@
       setBanner("");
       refreshHealth();
     } catch (err) {
+      if (err.name === "AbortError") return;
       setBanner(err.message || "처리 중 오류가 발생했습니다.", true);
     } finally {
-      setBusy(false);
+      if (activeAbortController === controller) {
+        activeAbortController = null;
+        setBusy(false);
+      }
     }
   }
 
@@ -277,31 +307,46 @@
     const trimmed = text.trim();
     if (!trimmed || isBusy || isRecording) return;
 
+    const controller = new AbortController();
+    activeAbortController = controller;
     setBusy(true, "답변을 생성하는 중입니다...");
-    conversation.push({ role: "user", content: trimmed });
-    appendMessage("user", trimmed, "텍스트 입력");
+
+    const nextConversation = [...conversation, { role: "user", content: trimmed }];
+    const userNode = appendMessage("user", trimmed, "텍스트 입력");
     textInput.value = "";
 
     try {
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messages: conversation }),
+        body: JSON.stringify({ messages: nextConversation }),
+        signal: controller.signal,
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        conversation.pop();
         throw new Error(data.detail || `요청 실패 (HTTP ${res.status})`);
       }
 
-      conversation.push({ role: "assistant", content: data.reply });
+      conversation = [...nextConversation, { role: "assistant", content: data.reply }];
       appendMessage("assistant", data.reply, `${data.model || "LLM"} · LLM ${data.llm_elapsed_sec}s`);
       setBanner("");
     } catch (err) {
+      if (err.name === "AbortError") return;
+      // 실패 시 화면의 미완성 말풍선을 제거하고 입력창에 텍스트 복원
+      if (userNode && userNode.parentNode) {
+        userNode.remove();
+      }
+      if (conversation.length === 0 && emptyState && !emptyState.parentNode) {
+        chatContainer.appendChild(emptyState);
+      }
+      textInput.value = trimmed;
       setBanner(err.message || "답변 생성 중 오류가 발생했습니다.", true);
     } finally {
-      setBusy(false);
-      textInput.focus();
+      if (activeAbortController === controller) {
+        activeAbortController = null;
+        setBusy(false);
+        textInput.focus();
+      }
     }
   }
 
@@ -310,6 +355,7 @@
       const res = await fetch("/api/health");
       const data = await res.json();
 
+      sttLoaded = Boolean(data.stt.loaded);
       if (data.stt.loaded) {
         sttBadge.className = "status-badge ok";
         sttBadge.textContent = `STT 준비됨 (${data.stt.device})`;
@@ -317,10 +363,11 @@
       } else if (data.stt.error) {
         sttBadge.className = "status-badge error";
         sttBadge.textContent = "STT 오류";
+        preloadBtn.disabled = isBusy;
       } else {
         sttBadge.className = "status-badge warn";
         sttBadge.textContent = `STT 대기 (${data.stt.device})`;
-        preloadBtn.disabled = false;
+        preloadBtn.disabled = isBusy;
       }
 
       if (data.llm.reachable && data.llm.model_available) {
@@ -355,24 +402,31 @@
   });
 
   preloadBtn.addEventListener("click", async () => {
-    preloadBtn.disabled = true;
-    setBanner("STT 모델을 메모리에 미리 불러오는 중입니다 (최초 1회 다운로드 포함)...");
+    if (isBusy || isRecording) return;
+    setBusy(true, "STT 모델을 메모리에 미리 불러오는 중입니다 (최초 1회 다운로드 포함)...");
     try {
       const res = await fetch("/api/stt/preload", { method: "POST" });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error(data.detail || "모델 로드 실패");
       }
+      sttLoaded = true;
       setBanner("STT 모델 준비가 완료되었습니다.");
       await refreshHealth();
     } catch (err) {
       setBanner(err.message || "STT 모델 로드에 실패했습니다.", true);
-      preloadBtn.disabled = false;
+    } finally {
+      setBusy(false);
     }
   });
 
   clearBtn.addEventListener("click", () => {
     if (isRecording) stopRecording();
+    if (activeAbortController) {
+      activeAbortController.abort();
+      activeAbortController = null;
+      setBusy(false);
+    }
     conversation = [];
     chatContainer.innerHTML = "";
     if (emptyState) {
@@ -382,7 +436,7 @@
   });
 
   document.addEventListener("keydown", (e) => {
-    if (e.code !== "Space") return;
+    if (e.code !== "Space" || e.repeat) return;
     const tag = document.activeElement?.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "BUTTON") return;
     e.preventDefault();
