@@ -421,9 +421,58 @@ h1 {
   display: flex;
   flex-direction: column;
   align-items: center;
+  justify-content: flex-start;
+  gap: 9px;
+  padding: 2px 6px 6px;
+}
+
+.capability-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: center;
-  gap: 10px;
-  padding: 4px 6px;
+  gap: 6px;
+  width: min(760px, 98%);
+}
+
+.cap-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #cbd5e1;
+  white-space: nowrap;
+}
+
+.cap-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+.cap-dot.voice { background: #38bdf8; box-shadow: 0 0 8px rgba(56, 189, 248, 0.7); }
+.cap-dot.web { background: #a78bfa; box-shadow: 0 0 8px rgba(167, 139, 250, 0.7); }
+.cap-dot.file { background: #fbbf24; box-shadow: 0 0 8px rgba(251, 191, 36, 0.7); }
+.cap-dot.todo { background: #34d399; box-shadow: 0 0 8px rgba(52, 211, 153, 0.7); }
+
+.cap-guide-btn {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  background: rgba(14, 116, 144, 0.2);
+  color: #bae6fd;
+  font-size: 0.71rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cap-guide-btn:hover {
+  background: rgba(14, 116, 144, 0.35);
 }
 
 .user-speech-pill {
@@ -749,31 +798,115 @@ h1 {
   word-break: break-word;
 }
 
-/* Character Speech Bubble Card */
+/* Character Speech Bubble Card & Feature Showcase */
 .character-dialogue-card {
-  width: min(700px, 96%);
-  max-height: 24dvh;
+  width: min(760px, 98%);
+  max-height: 36dvh;
   overflow-y: auto;
-  padding: 14px 20px;
+  padding: 13px 16px;
   border-radius: 20px;
   background: var(--panel);
   border: 1px solid rgba(125, 211, 252, 0.22);
   box-shadow: 0 14px 36px rgba(2, 6, 23, 0.45);
   backdrop-filter: blur(12px);
   text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 
-.empty-state h2 {
-  margin: 0 0 5px;
-  font-size: 0.98rem;
+.showcase-header h2 {
+  margin: 0 0 3px;
+  font-size: 0.94rem;
   color: var(--text);
 }
 
-.empty-state p {
+.showcase-header p {
   margin: 0;
-  font-size: 0.84rem;
+  font-size: 0.78rem;
   color: var(--muted);
-  line-height: 1.48;
+}
+
+.feature-grid {
+  margin-top: 9px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  text-align: left;
+}
+
+.feature-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 10px 11px;
+  border-radius: 13px;
+  background: rgba(15, 23, 42, 0.76);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.feature-card-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.feature-icon {
+  font-size: 0.95rem;
+}
+
+.feature-title {
+  font-size: 0.81rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.feature-tag {
+  margin-left: auto;
+  font-size: 0.66rem;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(59, 130, 246, 0.18);
+  color: #93c5fd;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.feature-desc {
+  margin: 0;
+  font-size: 0.74rem;
+  line-height: 1.42;
+  color: var(--muted);
+}
+
+.prompt-chip-btn {
+  align-self: flex-start;
+  width: 100%;
+  text-align: left;
+  padding: 5px 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(56, 189, 248, 0.26);
+  background: rgba(14, 116, 144, 0.16);
+  color: #bae6fd;
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.prompt-chip-btn:hover:not(:disabled) {
+  background: rgba(14, 116, 144, 0.34);
+  border-color: rgba(56, 189, 248, 0.55);
+}
+
+.prompt-chip-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .latest-reply-box {
@@ -1134,6 +1267,9 @@ h1 {
 }
 
 @media (max-width: 640px) {
+  .feature-grid {
+    grid-template-columns: 1fr;
+  }
   .app-shell {
     padding: 8px 10px 12px;
   }

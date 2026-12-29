@@ -46,6 +46,8 @@
   const historyDrawer = document.getElementById("historyDrawer");
   const closeHistoryBtn = document.getElementById("closeHistoryBtn");
   const keyboardToggleBtn = document.getElementById("keyboardToggleBtn");
+  const guideToggleBtn = document.getElementById("guideToggleBtn");
+  const promptChipBtns = document.querySelectorAll(".prompt-chip-btn");
 
   const canvasCtx = levelCanvas.getContext("2d");
   const MIN_RECORD_MS = 350;
@@ -304,9 +306,15 @@
     userSpeechPill.classList.remove("hidden");
   }
 
+  function syncGuideVisibility(show) {
+    emptyState.classList.toggle("hidden", !show);
+    guideToggleBtn.setAttribute("aria-expanded", String(show));
+    guideToggleBtn.textContent = show ? "기능 카드 접기" : "기능 안내 보기";
+  }
+
   function showCharacterReply(reply, metaText = "") {
     lastReplyForTts = reply;
-    emptyState.classList.add("hidden");
+    syncGuideVisibility(false);
     latestReplyText.textContent = reply;
     latestReplyMeta.textContent = metaText;
     latestReplyBox.classList.remove("hidden");
@@ -332,6 +340,9 @@
     sendBtn.disabled = busy;
     textInput.disabled = busy;
     preloadBtn.disabled = busy || sttLoaded;
+    promptChipBtns.forEach((btn) => {
+      btn.disabled = busy;
+    });
     if (busy && label) {
       setBanner(label, false);
     }
@@ -1146,6 +1157,20 @@
     }
   });
 
+  guideToggleBtn.addEventListener("click", () => {
+    const isHidden = emptyState.classList.contains("hidden");
+    syncGuideVisibility(isHidden);
+  });
+
+  promptChipBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const prompt = btn.getAttribute("data-prompt") || "";
+      if (prompt) {
+        sendTextMessage(prompt);
+      }
+    });
+  });
+
   keyboardToggleBtn.addEventListener("click", () => {
     const collapsed = textForm.classList.toggle("collapsed");
     keyboardToggleBtn.textContent = collapsed ? "키보드 입력" : "입력창 닫기";
@@ -1229,7 +1254,7 @@
     latestReplyBox.classList.add("hidden");
     latestReplyText.textContent = "";
     latestReplyMeta.textContent = "";
-    emptyState.classList.remove("hidden");
+    syncGuideVisibility(true);
     updateHistoryCount();
     setCharacterState("idle");
     setBanner("");
