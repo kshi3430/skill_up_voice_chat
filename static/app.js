@@ -352,6 +352,7 @@
     latestReplyText.textContent = reply;
     latestReplyMeta.textContent = metaText;
     latestReplyBox.classList.remove("hidden");
+    latestReplyBox.scrollIntoView({ behavior: "smooth", block: "nearest" });
     playNeuralTts(reply, false);
   }
 
@@ -478,28 +479,88 @@
     outLabel.className = "tool-detail-label";
     outLabel.textContent = "실행 결과";
 
+    const formattedResultsWrap = document.createElement("div");
+    formattedResultsWrap.className = "search-results-list hidden";
+
     const outPre = document.createElement("pre");
     outPre.className = "tool-detail-pre";
     outPre.textContent = "실행 중...";
 
-    details.append(inLabel, inPre, outLabel, outPre);
+    details.append(inLabel, inPre, outLabel, formattedResultsWrap, outPre);
     card.append(headerBtn, details);
 
     headerBtn.addEventListener("click", () => {
       const hidden = details.classList.toggle("hidden");
       headerBtn.setAttribute("aria-expanded", String(!hidden));
       toggleHintEl.textContent = hidden ? "상세 ▾" : "접기 ▴";
+      if (!hidden) {
+        card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
     });
 
     return {
       card,
+      headerBtn,
+      details,
+      toggleHintEl,
       spinner,
       badge,
       summaryEl,
       elapsedEl,
       inPre,
+      formattedResultsWrap,
       outPre,
     };
+  }
+
+  function renderFormattedSearchResults(container, detailJsonStr) {
+    container.replaceChildren();
+    let parsed = null;
+    try {
+      parsed = JSON.parse(detailJsonStr);
+    } catch {
+      container.classList.add("hidden");
+      return false;
+    }
+    const items = parsed && Array.isArray(parsed.results) ? parsed.results : [];
+    if (items.length === 0) {
+      container.classList.add("hidden");
+      return false;
+    }
+
+    for (const item of items) {
+      const row = document.createElement("div");
+      row.className = "search-result-item";
+
+      const rawUrl = typeof item.url === "string" ? item.url.trim() : "";
+      const isSafeHttpUrl = /^https?:\/\//i.test(rawUrl);
+
+      if (isSafeHttpUrl) {
+        const link = document.createElement("a");
+        link.className = "search-result-title";
+        link.href = rawUrl;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = String(item.title || rawUrl);
+        row.appendChild(link);
+      } else {
+        const titleSpan = document.createElement("div");
+        titleSpan.className = "search-result-title";
+        titleSpan.textContent = String(item.title || "(제목 없음)");
+        row.appendChild(titleSpan);
+      }
+
+      if (item.snippet) {
+        const snip = document.createElement("div");
+        snip.className = "search-result-snippet";
+        snip.textContent = String(item.snippet);
+        row.appendChild(snip);
+      }
+      container.appendChild(row);
+    }
+
+    container.classList.remove("hidden");
+    return true;
   }
 
   function handleToolStart(payload) {
@@ -542,7 +603,14 @@
       if (payload.args) {
         entry.inPre.textContent = JSON.stringify(payload.args, null, 2);
       }
-      entry.outPre.textContent = payload.detail || payload.result_summary || "";
+      const rawDetail = payload.detail || payload.result_summary || "";
+      if (payload.tool === "web_search" && renderFormattedSearchResults(entry.formattedResultsWrap, rawDetail)) {
+        entry.outPre.classList.add("hidden");
+      } else {
+        entry.formattedResultsWrap.classList.add("hidden");
+        entry.outPre.classList.remove("hidden");
+        entry.outPre.textContent = rawDetail;
+      }
     }
 
     if (payload.todos_changed) {
