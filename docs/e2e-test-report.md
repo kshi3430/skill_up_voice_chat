@@ -31,8 +31,16 @@
 
 ---
 
-## 3. 미검증 항목 및 사유
+## 3. 원격 Windows PC (RTX A4000 16GB) 라이브 터널 E2E 검증 결과
 
-- **원격 Windows PC(RTX A4000) 실 하드웨어 CUDA 추론 및 실 Ollama(`qwen2.5:7b`) 응답 품질**:
-  - 로컬 개발 환경(macOS, GPU 없음) 제약으로 CUDA 디바이스 실연산과 원격 PC의 Ollama 프로세스 연동은 모의 객체 및 CPU 추론으로 대체 검증함.
-  - 원격 Windows PC에서 `git pull` 및 패키지 업데이트 후 실제 마이크로 최종 확인 필요.
+- **접속 경로**: 외부 HTTPS 터널 (`free.pinggy.net` → Windows PC `127.0.0.1:8000`)
+- **검증 항목 및 실측 수치**:
+  - `GET /api/health`: `stt.loaded=true`, `stt.model="large-v3-turbo"`, `stt.device="cuda"`, `stt.compute_type="float16"`, `llm.reachable=true`, `llm.model="qwen2.5:7b"`, `llm.model_available=true`
+  - `POST /api/llm/pull`: 웹 UI `LLM 모델 설치` 버튼으로 `qwen2.5:7b` 원격 다운로드 및 `100%` 완료 확인
+  - `POST /api/voice-chat`: 브라우저 마이크 녹음(`1.68s`) 멀티파트 업로드 → `HTTP 200 OK`, GPU STT 소요 시간 **`0.58s`** (`500` 및 `metadata_errors` 완전 해소)
+  - `POST /api/chat` 3턴 멀티턴 대화: 웜업 완료 후 LLM 응답 지연 **`1.22s ~ 1.31s`**, 이전 턴 사용자 정보 문맥 유지 확인
+  - 브라우저 콘솔 및 네트워크 오류: **0건**
+
+## 4. 남은 참고 사항
+
+- 실제 사람 음성 발화 품질은 마이크 입력 볼륨 및 주변 소음 환경에 따라 달라질 수 있으므로 시연 장소의 실제 마이크로 1회 발화 테스트를 권장합니다.
