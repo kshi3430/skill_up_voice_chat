@@ -3,17 +3,19 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
-from typing import Literal
+from typing import Any, AsyncGenerator, Literal
 
 from fastapi import FastAPI, File, Form, HTTPException, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from app.agent import run_agent, run_agent_stream
 from app.config import settings
 from app.llm import LLMServiceError, llm_service
 from app.stt import AudioDecodeError, stt_service
+from app.tools import TOOL_LABELS, todo_store
 from app.tts import TTSServiceError, tts_service
 
 logging.basicConfig(
@@ -25,7 +27,13 @@ logger = logging.getLogger(__name__)
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 
-app = FastAPI(title="Voice Chat Demo", version="0.2.0")
+SSE_HEADERS = {
+    "Cache-Control": "no-cache",
+    "Connection": "keep-alive",
+    "X-Accel-Buffering": "no",
+}
+
+app = FastAPI(title="Voice Agent Demo", version="0.3.0")
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
@@ -41,6 +49,10 @@ class ChatRequest(BaseModel):
 class TTSRequest(BaseModel):
     text: str = Field(..., min_length=1, max_length=4000)
     voice: str | None = Field(default=None, max_length=32)
+
+
+def _format_sse(event: str, payload: dict[str, Any]) -> str:
+    return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
 def _parse_history(raw_history: str) -> list[dict[str, str]]:
@@ -64,6 +76,19 @@ def _parse_history(raw_history: str) -> list[dict[str, str]]:
     return result
 
 
+async def _read_validated_audio(audio: UploadFile) -> bytes:
+    raw_bytes = await audio.read(settings.max_audio_bytes + 1)
+    await audio.close()
+    if len(raw_bytes) == 0:
+        raise HTTPException(status_code=400, detail="빈 오디오 파일입니다.")
+    if len(raw_bytes) > settings.max_audio_bytes:
+        raise HTTPException(
+            status_code=413,
+            detail=f"오디오 파일이 너무 큽니다. 최대 {settings.max_audio_bytes // (1024 * 1024)}MB까지 가능합니다.",
+        )
+    return raw_bytes
+
+
 @app.get("/")
 async def index() -> FileResponse:
     return FileResponse(
@@ -85,7 +110,17 @@ async def health() -> dict:
         "stt": stt_service.status(),
         "llm": ollama_status,
         "tts": tts_service.status(),
+        "agent": {
+            "max_steps": settings.max_agent_steps,
+            "tools": list(TOOL_LABELS.keys()),
+        },
     }
+
+
+@app.get("/api/todos")
+async def get_todos() -> dict:
+    todos = await run_in_threadpool(todo_store.list_todos)
+    return {"status": "ok", "todos": todos}
 
 
 @app.post("/api/tts")
@@ -129,7 +164,7 @@ async def pull_llm() -> dict:
 async def chat(req: ChatRequest) -> dict:
     history = [m.model_dump() for m in req.messages]
     try:
-        result = await llm_service.chat(history)
+        result = await run_agent(history)
     except LLMServiceError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
@@ -137,7 +172,25 @@ async def chat(req: ChatRequest) -> dict:
         "reply": result.reply,
         "model": result.model,
         "llm_elapsed_sec": round(result.elapsed_sec, 2),
+        "tool_events": result.tool_events,
     }
+
+
+@app.post("/api/chat/stream")
+async def chat_stream(req: ChatRequest) -> StreamingResponse:
+    history = [m.model_dump() for m in req.messages]
+
+    async def event_gen() -> AsyncGenerator[str, None]:
+        try:
+            async for event_name, payload in run_agent_stream(history):
+                yield _format_sse(event_name, payload)
+        except LLMServiceError as exc:
+            yield _format_sse("error", {"message": str(exc), "stage": "agent"})
+        except Exception as exc:
+            logger.exception("Unexpected error in /api/chat/stream")
+            yield _format_sse("error", {"message": f"처리 중 오류가 발생했습니다: {exc}", "stage": "agent"})
+
+    return StreamingResponse(event_gen(), media_type="text/event-stream", headers=SSE_HEADERS)
 
 
 @app.post("/api/voice-chat")
@@ -146,17 +199,7 @@ async def voice_chat(
     history: str = Form("[]"),
 ) -> dict:
     parsed_history = _parse_history(history)
-
-    raw_bytes = await audio.read(settings.max_audio_bytes + 1)
-    await audio.close()
-
-    if len(raw_bytes) == 0:
-        raise HTTPException(status_code=400, detail="빈 오디오 파일입니다.")
-    if len(raw_bytes) > settings.max_audio_bytes:
-        raise HTTPException(
-            status_code=413,
-            detail=f"오디오 파일이 너무 큽니다. 최대 {settings.max_audio_bytes // (1024 * 1024)}MB까지 가능합니다.",
-        )
+    raw_bytes = await _read_validated_audio(audio)
 
     try:
         stt_result = await run_in_threadpool(stt_service.transcribe_bytes, raw_bytes)
@@ -172,6 +215,7 @@ async def voice_chat(
             "transcript": "",
             "reply": "",
             "llm_error": None,
+            "tool_events": [],
             "language": stt_result.language,
             "audio_duration_sec": round(stt_result.duration_sec, 2),
             "stt_elapsed_sec": round(stt_result.elapsed_sec, 2),
@@ -180,14 +224,14 @@ async def voice_chat(
 
     conversation = [*parsed_history, {"role": "user", "content": stt_result.text}]
     try:
-        chat_result = await llm_service.chat(conversation)
+        agent_result = await run_agent(conversation)
     except LLMServiceError as exc:
-        # STT 인식 결과는 보존해서 프론트엔드에서 사용자가 말한 내용은 확인할 수 있도록 반환
         return {
             "empty_speech": False,
             "transcript": stt_result.text,
             "reply": "",
             "llm_error": str(exc),
+            "tool_events": [],
             "language": stt_result.language,
             "audio_duration_sec": round(stt_result.duration_sec, 2),
             "stt_elapsed_sec": round(stt_result.elapsed_sec, 2),
@@ -198,11 +242,81 @@ async def voice_chat(
     return {
         "empty_speech": False,
         "transcript": stt_result.text,
-        "reply": chat_result.reply,
+        "reply": agent_result.reply,
         "llm_error": None,
+        "tool_events": agent_result.tool_events,
         "language": stt_result.language,
         "audio_duration_sec": round(stt_result.duration_sec, 2),
         "stt_elapsed_sec": round(stt_result.elapsed_sec, 2),
-        "llm_elapsed_sec": round(chat_result.elapsed_sec, 2),
-        "model": chat_result.model,
+        "llm_elapsed_sec": round(agent_result.elapsed_sec, 2),
+        "model": agent_result.model,
     }
+
+
+@app.post("/api/voice-chat/stream")
+async def voice_chat_stream(
+    audio: UploadFile = File(...),
+    history: str = Form("[]"),
+) -> StreamingResponse:
+    parsed_history = _parse_history(history)
+    raw_bytes = await _read_validated_audio(audio)
+
+    async def event_gen() -> AsyncGenerator[str, None]:
+        try:
+            stt_result = await run_in_threadpool(stt_service.transcribe_bytes, raw_bytes)
+        except AudioDecodeError as exc:
+            yield _format_sse("error", {"message": str(exc), "stage": "stt"})
+            return
+        except Exception as exc:
+            logger.exception("STT failed in stream")
+            yield _format_sse("error", {"message": f"음성 인식 처리 중 오류가 발생했습니다: {exc}", "stage": "stt"})
+            return
+
+        stt_elapsed = round(stt_result.elapsed_sec, 2)
+        empty_speech = not bool(stt_result.text)
+        yield _format_sse(
+            "stt_done",
+            {
+                "empty_speech": empty_speech,
+                "transcript": stt_result.text,
+                "language": stt_result.language,
+                "audio_duration_sec": round(stt_result.duration_sec, 2),
+                "stt_elapsed_sec": stt_elapsed,
+            },
+        )
+        if empty_speech:
+            return
+
+        conversation = [*parsed_history, {"role": "user", "content": stt_result.text}]
+        try:
+            async for event_name, payload in run_agent_stream(conversation):
+                if event_name == "answer":
+                    payload = {
+                        **payload,
+                        "transcript": stt_result.text,
+                        "stt_elapsed_sec": stt_elapsed,
+                    }
+                yield _format_sse(event_name, payload)
+        except LLMServiceError as exc:
+            yield _format_sse(
+                "error",
+                {
+                    "message": str(exc),
+                    "stage": "agent",
+                    "transcript": stt_result.text,
+                    "stt_elapsed_sec": stt_elapsed,
+                },
+            )
+        except Exception as exc:
+            logger.exception("Unexpected error in /api/voice-chat/stream")
+            yield _format_sse(
+                "error",
+                {
+                    "message": f"답변 생성 중 오류가 발생했습니다: {exc}",
+                    "stage": "agent",
+                    "transcript": stt_result.text,
+                    "stt_elapsed_sec": stt_elapsed,
+                },
+            )
+
+    return StreamingResponse(event_gen(), media_type="text/event-stream", headers=SSE_HEADERS)

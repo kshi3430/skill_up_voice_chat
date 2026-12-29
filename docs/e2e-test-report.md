@@ -22,6 +22,8 @@
 | 8 | 부분 장애 복원력 | Ollama 연결 실패 상태에서 `POST /api/voice-chat` 및 `POST /api/chat` | 음성 채팅은 `200 OK`로 인식된 `transcript`를 보존하고 `llm_error` 반환, 텍스트 채팅은 `503` 반환 | **통과** |
 | 8-3 | 뉴럴 TTS 및 폴백 | `POST /api/tts` 구어체 정제(마크다운·이모지 제거), 주 보이스 오류 시 폴백 보이스 자동 전환, 실제 `edge-tts` MP3 합성 → Whisper STT 역인식(Loopback) | `200 OK` (`audio/mpeg`), 폴백 성공, 역인식 텍스트 일치 | **통과** (`안녕하세요. 만나서 정말 반가워요 오늘 어떤 이야기를 해볼까요?`) |
 | 9 | GPU → CPU 폴백 | CUDA 추론 중 `RuntimeError("Library cublas64_12.dll is not found")` 발생 시뮬레이션 | 서버 중단 없이 즉시 `cpu`/`int8`로 모델을 재로드하여 해당 음성 인식을 완료하고 `fallback_reason` 기록 | **통과** |
+| 10 | 파일 샌드박스 & 일정 CRUD (`test_tools_and_agent.py`) | `../`, `..\\`, 절대 경로, 드라이브 경로, 숨김 파일, 심볼릭 링크 탈출 차단 / 파일 크기 한도 / `TodoStore` CRUD 및 `todos.json` 영속성 | 비허용 경로 100% `ToolInputError` 차단, 일정 추가·완료·삭제 및 재로드 일치 | **통과** |
+| 11 | 에이전트 루프 & SSE 스트리밍 (`test_tools_and_agent.py`) | 웹 검색 예외 복구, 무한 `tool_calls` 최대 5회 제한, `POST /api/voice-chat/stream` SSE 이벤트 순서(`stt_done` → `tool_start` → `tool_end` → `answer`) 및 `GET /api/todos` 연동 | 예외 중단 없음, 도구 5회 실행 후 종료, SSE 순서 및 일정 반영 일치 | **통과** |
 
 ---
 

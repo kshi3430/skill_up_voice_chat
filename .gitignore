@@ -9,6 +9,11 @@ env/
 # Environment / secrets
 .env
 
+# Runtime data & tool workspace
+data/*.json
+workspace/*
+!workspace/.gitkeep
+
 # Logs & temp audio
 *.log
 *.wav

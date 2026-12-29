@@ -129,27 +129,27 @@ async def run_all_tests() -> None:
             "error": None,
         }
 
-    async def fake_chat(history: list[dict[str, str]]) -> ChatResult:
-        # 보안 검증: system 역할이 외부 history를 통해 들어오지 않았는지 확인
-        for msg in history:
-            assert msg["role"] in ("user", "assistant"), f"Unexpected role leaked: {msg['role']}"
-        recorded_histories.append(list(history))
-        last_user = history[-1]["content"]
-        return ChatResult(
-            reply=f"응답 확인: {last_user}",
-            model=settings.ollama_model,
-            elapsed_sec=0.05,
-        )
+    async def fake_call_chat_raw(
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        # 보안 검증: 첫 번째 서버 시스템 프롬프트 외에 외부 history로 system 역할이 유입되지 않았는지 확인
+        non_system = messages[1:]
+        for msg in non_system:
+            assert msg["role"] in ("user", "assistant", "tool"), f"Unexpected role leaked: {msg['role']}"
+        recorded_histories.append(list(non_system))
+        last_user = next(m["content"] for m in reversed(non_system) if m["role"] == "user")
+        return {"role": "assistant", "content": f"응답 확인: {last_user}"}
 
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
         with (
             patch.object(llm_service, "check_health", side_effect=fake_check_health),
-            patch.object(llm_service, "chat", side_effect=fake_chat),
+            patch.object(llm_service, "call_chat_raw", side_effect=fake_call_chat_raw),
         ):
             # 1. 정적 라우트 & favicon
             r_idx = await client.get("/")
-            assert r_idx.status_code == 200 and "음성 AI 대화" in r_idx.text
+            assert r_idx.status_code == 200 and "음성 AI" in r_idx.text
             assert (await client.get("/static/styles.css")).status_code == 200
             assert (await client.get("/static/app.js")).status_code == 200
             assert (await client.get("/favicon.ico")).status_code == 204
@@ -289,10 +289,10 @@ async def run_all_tests() -> None:
             print("[PASS] 7. 동시성 테스트 (음성 3건 + 텍스트 2건 병렬 처리)")
 
         # 8. 부분 장애 복원력: Ollama 다운 시 STT transcript 보존 + llm_error 반환
-        async def failing_chat(_history: list[dict[str, str]]) -> ChatResult:
+        async def failing_call_raw(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
             raise LLMServiceError("Ollama 서버에 연결할 수 없습니다.")
 
-        with patch.object(llm_service, "chat", side_effect=failing_chat):
+        with patch.object(llm_service, "call_chat_raw", side_effect=failing_call_raw):
             r_partial = await client.post(
                 "/api/voice-chat",
                 files={"audio": ("rec.webm", speech_webm, "audio/webm")},

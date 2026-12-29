@@ -17,7 +17,7 @@
   const textInput = document.getElementById("textInput");
   const sendBtn = document.getElementById("sendBtn");
 
-  // 캐릭터 스테이지 & 드로어 관련 요소
+  // 캐릭터 스테이지 · 실시간 도구 피드 · 일정 패널 · 기록 드로어
   const characterStage = document.getElementById("characterStage");
   const characterAvatarBtn = document.getElementById("characterAvatarBtn");
   const characterStateText = document.getElementById("characterStateText");
@@ -25,10 +25,19 @@
   const auraInner = document.getElementById("auraInner");
   const userSpeechPill = document.getElementById("userSpeechPill");
   const lastUserText = document.getElementById("lastUserText");
+  const liveToolFeed = document.getElementById("liveToolFeed");
   const latestReplyBox = document.getElementById("latestReplyBox");
   const latestReplyText = document.getElementById("latestReplyText");
   const latestReplyMeta = document.getElementById("latestReplyMeta");
   const replayTtsBtn = document.getElementById("replayTtsBtn");
+
+  const todoToggleBtn = document.getElementById("todoToggleBtn");
+  const todoPanel = document.getElementById("todoPanel");
+  const todoCountBadge = document.getElementById("todoCountBadge");
+  const todoList = document.getElementById("todoList");
+  const refreshTodosBtn = document.getElementById("refreshTodosBtn");
+  const collapseTodoBtn = document.getElementById("collapseTodoBtn");
+
   const historyToggleBtn = document.getElementById("historyToggleBtn");
   const historyDrawer = document.getElementById("historyDrawer");
   const closeHistoryBtn = document.getElementById("closeHistoryBtn");
@@ -36,8 +45,6 @@
 
   const canvasCtx = levelCanvas.getContext("2d");
   const MIN_RECORD_MS = 350;
-
-  // 브라우저 자동재생(Autoplay) 잠금 해제용 1프레임 무음 WAV
   const SILENT_WAV_URI =
     "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
 
@@ -52,11 +59,15 @@
   let lastReplyForTts = "";
   let pullPollTimer = null;
   let speakingResetTimer = null;
+  let todoFlashTimer = null;
   let activeAbortController = null;
   let ttsAbortController = null;
   let currentAudioUrl = null;
   const ttsPlayer = new Audio();
   ttsPlayer.preload = "auto";
+
+  /** @type {Map<string, ReturnType<typeof createToolCardElement>[]>} */
+  const toolCardsByCallId = new Map();
 
   let mediaRecorder = null;
   let mediaStream = null;
@@ -67,7 +78,13 @@
   let timerId = null;
   let recordStartMs = 0;
 
-  // 저장된 목소리 / TTS 설정 복원
+  // 모바일 화면에서는 초기 일정 패널을 접어 캐릭터가 중앙에 잘 보이게 함
+  if (window.innerWidth <= 860) {
+    todoPanel.classList.add("hidden");
+    todoToggleBtn.classList.remove("active-toggle");
+    todoToggleBtn.setAttribute("aria-expanded", "false");
+  }
+
   try {
     const savedVoice = localStorage.getItem("voiceChat_voice");
     if (savedVoice && [...voiceSelect.options].some((o) => o.value === savedVoice)) {
@@ -131,9 +148,6 @@
     }
   }
 
-  /**
-   * 캐릭터 시각 상태 전환: 'idle' | 'listening' | 'thinking' | 'speaking'
-   */
   function setCharacterState(state, caption) {
     if (speakingResetTimer) {
       clearTimeout(speakingResetTimer);
@@ -145,7 +159,7 @@
     const defaultCaptions = {
       idle: "대기 중 · 마이크를 눌러 말을 걸어보세요",
       listening: "귀 기울여 듣고 있어요... 다 말씀하셨으면 마이크를 다시 눌러주세요",
-      thinking: "목소리를 분석하고 답변을 생각하고 있어요...",
+      thinking: "요청을 분석하고 필요한 도구를 확인하고 있어요...",
       speaking: "캐릭터가 이야기하고 있어요...",
     };
     characterStateText.textContent = caption || defaultCaptions[state] || defaultCaptions.idle;
@@ -195,7 +209,6 @@
 
   async function playNeuralTts(text, forcePlay = false) {
     if ((!ttsEnabled && !forcePlay) || !text) {
-      // 음성이 꺼져 있을 때는 짧게 미소 리액션 후 대기 상태로 전환
       setCharacterState("speaking", "답변이 도착했어요! 이어서 말씀해 보세요");
       speakingResetTimer = setTimeout(() => {
         if (!isRecording && !isBusy && !isTtsPlaying) {
@@ -248,7 +261,6 @@
         setBanner("브라우저 자동재생이 제한되었습니다. '다시 듣기'를 눌러 음성을 들어보세요.");
         return;
       }
-      // 서버 뉴럴 TTS 네트워크 오류 시 브라우저 한국어 음성으로 조용히 폴백
       fallbackBrowserSpeak(text);
     } finally {
       if (ttsAbortController === controller) {
@@ -334,7 +346,7 @@
 
     const bubble = document.createElement("div");
     bubble.className = "bubble";
-    // XSS 방지를 위해 textContent로만 삽입
+    // XSS 방지: textContent 전용
     bubble.textContent = content;
     wrapper.appendChild(bubble);
 
@@ -349,6 +361,267 @@
     chatContainer.scrollTop = chatContainer.scrollHeight;
     return wrapper;
   }
+
+  // -------------------------------------------------------------------------
+  // 실시간 도구 실행 카드 (스피너 -> 완료/실패 배지 + 클릭 시 상세 토글, XSS 안전)
+  // -------------------------------------------------------------------------
+
+  function clearLiveToolFeed() {
+    liveToolFeed.replaceChildren();
+    liveToolFeed.classList.add("hidden");
+    toolCardsByCallId.clear();
+  }
+
+  function createToolCardElement(payload) {
+    const card = document.createElement("div");
+    card.className = "tool-card running";
+
+    const headerBtn = document.createElement("button");
+    headerBtn.type = "button";
+    headerBtn.className = "tool-card-header";
+    headerBtn.setAttribute("aria-expanded", "false");
+
+    const left = document.createElement("div");
+    left.className = "tool-card-left";
+
+    const spinner = document.createElement("span");
+    spinner.className = "tool-spinner";
+    spinner.setAttribute("aria-hidden", "true");
+
+    const badge = document.createElement("span");
+    badge.className = "tool-badge running";
+    badge.textContent = "실행 중";
+
+    const titleEl = document.createElement("span");
+    titleEl.className = "tool-title-text";
+    titleEl.textContent = `${payload.label || payload.tool} (${payload.tool})`;
+
+    const summaryEl = document.createElement("span");
+    summaryEl.className = "tool-summary-text";
+    summaryEl.textContent = payload.args_summary || "";
+
+    left.append(spinner, badge, titleEl, summaryEl);
+
+    const right = document.createElement("div");
+    right.className = "tool-card-right";
+
+    const elapsedEl = document.createElement("span");
+    elapsedEl.textContent = "";
+
+    const toggleHintEl = document.createElement("span");
+    toggleHintEl.textContent = "상세 ▾";
+
+    right.append(elapsedEl, toggleHintEl);
+    headerBtn.append(left, right);
+
+    const details = document.createElement("div");
+    details.className = "tool-card-details hidden";
+
+    const inLabel = document.createElement("div");
+    inLabel.className = "tool-detail-label";
+    inLabel.textContent = "입력 인자";
+
+    const inPre = document.createElement("pre");
+    inPre.className = "tool-detail-pre";
+    inPre.textContent = JSON.stringify(payload.args || {}, null, 2);
+
+    const outLabel = document.createElement("div");
+    outLabel.className = "tool-detail-label";
+    outLabel.textContent = "실행 결과";
+
+    const outPre = document.createElement("pre");
+    outPre.className = "tool-detail-pre";
+    outPre.textContent = "실행 중...";
+
+    details.append(inLabel, inPre, outLabel, outPre);
+    card.append(headerBtn, details);
+
+    headerBtn.addEventListener("click", () => {
+      const hidden = details.classList.toggle("hidden");
+      headerBtn.setAttribute("aria-expanded", String(!hidden));
+      toggleHintEl.textContent = hidden ? "상세 ▾" : "접기 ▴";
+    });
+
+    return {
+      card,
+      spinner,
+      badge,
+      summaryEl,
+      elapsedEl,
+      inPre,
+      outPre,
+    };
+  }
+
+  function handleToolStart(payload) {
+    liveToolFeed.classList.remove("hidden");
+    const stageEntry = createToolCardElement(payload);
+    const historyEntry = createToolCardElement(payload);
+
+    liveToolFeed.appendChild(stageEntry.card);
+    liveToolFeed.scrollTop = liveToolFeed.scrollHeight;
+
+    chatContainer.appendChild(historyEntry.card);
+    chatContainer.scrollTop = chatContainer.scrollHeight;
+
+    const callId = payload.call_id || `call_${Date.now()}`;
+    toolCardsByCallId.set(callId, [stageEntry, historyEntry]);
+
+    setCharacterState(
+      "thinking",
+      `도구 실행 중: ${payload.label || payload.tool} ${payload.args_summary || ""}`.trim()
+    );
+  }
+
+  function handleToolEnd(payload) {
+    const entries = toolCardsByCallId.get(payload.call_id) || [];
+    const statusClass = payload.ok ? "done" : "failed";
+    const badgeText = payload.ok ? "완료" : "실패";
+    const summaryPieces = [payload.args_summary, payload.result_summary].filter(Boolean);
+    const mergedSummary = summaryPieces.join(" → ");
+
+    for (const entry of entries) {
+      entry.card.className = `tool-card ${statusClass}`;
+      if (entry.spinner.parentNode) {
+        entry.spinner.remove();
+      }
+      entry.badge.className = `tool-badge ${statusClass}`;
+      entry.badge.textContent = badgeText;
+      entry.summaryEl.textContent = mergedSummary;
+      entry.elapsedEl.textContent =
+        typeof payload.elapsed_sec === "number" ? `${payload.elapsed_sec}s` : "";
+      if (payload.args) {
+        entry.inPre.textContent = JSON.stringify(payload.args, null, 2);
+      }
+      entry.outPre.textContent = payload.detail || payload.result_summary || "";
+    }
+
+    if (payload.todos_changed) {
+      refreshTodos(true);
+    }
+    setCharacterState("thinking", "도구 결과를 바탕으로 답변을 정리하고 있어요...");
+  }
+
+  // -------------------------------------------------------------------------
+  // 실시간 일정 리스트 패널 (GET /api/todos 연동, XSS 안전)
+  // -------------------------------------------------------------------------
+
+  function renderTodos(todos) {
+    const items = Array.isArray(todos) ? todos : [];
+    const pendingCount = items.filter((t) => !t.done).length;
+    todoCountBadge.textContent = `${pendingCount}/${items.length}`;
+    todoToggleBtn.textContent = `일정 (${pendingCount})`;
+
+    todoList.replaceChildren();
+    if (items.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "todo-empty";
+      empty.textContent = "등록된 일정이 없습니다.";
+      todoList.appendChild(empty);
+      return;
+    }
+
+    for (const item of items) {
+      const row = document.createElement("div");
+      row.className = `todo-item${item.done ? " done" : ""}`;
+
+      const dot = document.createElement("span");
+      dot.className = "todo-status-dot";
+      dot.textContent = item.done ? "✓" : String(item.id ?? "");
+
+      const body = document.createElement("div");
+      body.className = "todo-body";
+
+      const title = document.createElement("div");
+      title.className = "todo-item-title";
+      title.textContent = String(item.title || "");
+      body.appendChild(title);
+
+      const metaParts = [`#${item.id}`];
+      if (item.due) metaParts.push(String(item.due));
+      if (item.done) metaParts.push("완료됨");
+
+      const meta = document.createElement("div");
+      meta.className = "todo-item-meta";
+      meta.textContent = metaParts.join(" · ");
+      body.appendChild(meta);
+
+      row.append(dot, body);
+      todoList.appendChild(row);
+    }
+  }
+
+  async function refreshTodos(highlight = false) {
+    try {
+      const res = await fetch("/api/todos");
+      if (!res.ok) return;
+      const data = await res.json();
+      renderTodos(data.todos || []);
+      if (highlight) {
+        if (todoFlashTimer) clearTimeout(todoFlashTimer);
+        todoPanel.classList.add("flash");
+        todoFlashTimer = setTimeout(() => {
+          todoPanel.classList.remove("flash");
+        }, 1400);
+      }
+    } catch {}
+  }
+
+  // -------------------------------------------------------------------------
+  // SSE 스트림 파서 (fetch POST + ReadableStream)
+  // -------------------------------------------------------------------------
+
+  async function consumeSseResponse(res, onEvent) {
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.detail || `요청 실패 (HTTP ${res.status})`);
+    }
+    if (!res.body) {
+      throw new Error("스트리밍 응답 본문을 읽을 수 없습니다.");
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+
+    function processBlock(block) {
+      if (!block.trim()) return;
+      let eventName = "message";
+      const dataLines = [];
+      for (const rawLine of block.split(/\r?\n/)) {
+        if (rawLine.startsWith("event:")) {
+          eventName = rawLine.slice(6).trim();
+        } else if (rawLine.startsWith("data:")) {
+          dataLines.push(rawLine.slice(5).trim());
+        }
+      }
+      if (dataLines.length === 0) return;
+      try {
+        const parsed = JSON.parse(dataLines.join("\n"));
+        onEvent(eventName, parsed);
+      } catch {}
+    }
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let sepIndex;
+      while ((sepIndex = buffer.indexOf("\n\n")) !== -1) {
+        const block = buffer.slice(0, sepIndex);
+        buffer = buffer.slice(sepIndex + 2);
+        processBlock(block);
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) {
+      processBlock(buffer);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 오디오 시각화 및 녹음 제어
+  // -------------------------------------------------------------------------
 
   function drawIdleLine() {
     const { width, height } = levelCanvas;
@@ -393,7 +666,6 @@
       canvasCtx.fillRect(x, y, barWidth, barH);
     }
 
-    // 캐릭터 주변 오라가 실시간 목소리 크기에 맞춰 숨쉬듯 반응
     const avgEnergy = energySum / barCount;
     auraOuter.style.transform = `scale(${(1 + avgEnergy * 0.42).toFixed(3)})`;
     auraInner.style.transform = `scale(${(1 + avgEnergy * 0.26).toFixed(3)})`;
@@ -441,7 +713,6 @@
   async function startRecording() {
     if (isBusy || isRecording) return;
     unlockAudioPlayback();
-    // 내가 말하기 시작하면 캐릭터 음성을 즉시 멈춰 하울링(재녹음) 방지
     stopTtsPlayback(false);
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -463,9 +734,7 @@
       analyser = audioCtx.createAnalyser();
       analyser.fftSize = 128;
       source.connect(analyser);
-    } catch {
-      // 시각화 실패 시 녹음은 계속 진행
-    }
+    } catch {}
 
     audioChunks = [];
     try {
@@ -533,55 +802,68 @@
     }
   }
 
+  // -------------------------------------------------------------------------
+  // 음성 / 텍스트 SSE 스트리밍 요청 처리
+  // -------------------------------------------------------------------------
+
   async function sendVoiceBlob(blob) {
     const controller = new AbortController();
     activeAbortController = controller;
-    setCharacterState("thinking");
-    setBusy(true, "음성을 인식하고 캐릭터가 답변을 생성하는 중입니다...");
+    clearLiveToolFeed();
+    setCharacterState("thinking", "음성을 텍스트로 인식하고 있어요...");
+    setBusy(true, "음성을 인식하고 에이전트가 요청을 처리하는 중입니다...");
 
     const ext = blob.type.includes("ogg") ? "ogg" : blob.type.includes("mp4") ? "m4a" : "webm";
     const formData = new FormData();
     formData.append("audio", blob, `recording.${ext}`);
     formData.append("history", JSON.stringify(conversation));
 
+    let recognizedTranscript = "";
+    let sttElapsedSec = 0;
+
     try {
-      const res = await fetch("/api/voice-chat", {
+      const res = await fetch("/api/voice-chat/stream", {
         method: "POST",
         body: formData,
         signal: controller.signal,
       });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(data.detail || `요청 실패 (HTTP ${res.status})`);
-      }
 
-      if (data.empty_speech) {
-        setCharacterState("idle");
-        setBanner("음성이 감지되지 않았습니다. 조금 더 크게 말씀해 주세요.", true);
-        return;
-      }
+      await consumeSseResponse(res, (eventName, data) => {
+        if (eventName === "stt_done") {
+          sttElapsedSec = data.stt_elapsed_sec ?? 0;
+          if (data.empty_speech) {
+            setCharacterState("idle");
+            setBanner("음성이 감지되지 않았습니다. 조금 더 크게 말씀해 주세요.", true);
+            return;
+          }
+          recognizedTranscript = data.transcript || "";
+          showUserUtterance(recognizedTranscript);
+          appendMessage("user", recognizedTranscript, `음성 인식 ${sttElapsedSec}s`);
+          setCharacterState("thinking", "필요한 도구와 답변을 준비하고 있어요...");
+        } else if (eventName === "tool_start") {
+          handleToolStart(data);
+        } else if (eventName === "tool_end") {
+          handleToolEnd(data);
+        } else if (eventName === "answer") {
+          const toolInfo = data.tool_count > 0 ? ` · 도구 ${data.tool_count}회` : "";
+          const metaText = `${data.model || "LLM"}${toolInfo} · STT ${sttElapsedSec}s · LLM ${data.llm_elapsed_sec}s`;
+          if (recognizedTranscript) {
+            conversation.push({ role: "user", content: recognizedTranscript });
+          }
+          conversation.push({ role: "assistant", content: data.reply });
+          appendMessage("assistant", data.reply, metaText);
+          updateHistoryCount();
 
-      showUserUtterance(data.transcript);
-
-      if (data.llm_error) {
-        appendMessage("user", data.transcript, `음성 인식 ${data.stt_elapsed_sec}s (답변 실패)`);
-        setCharacterState("idle");
-        setBanner(data.llm_error, true);
-        refreshHealth();
-        return;
-      }
-
-      const metaText = `${data.model || "LLM"} · STT ${data.stt_elapsed_sec}s · LLM ${data.llm_elapsed_sec}s`;
-      conversation.push({ role: "user", content: data.transcript });
-      appendMessage("user", data.transcript, `음성 인식 ${data.stt_elapsed_sec}s`);
-
-      conversation.push({ role: "assistant", content: data.reply });
-      appendMessage("assistant", data.reply, metaText);
-      updateHistoryCount();
-
-      setBanner("");
-      showCharacterReply(data.reply, metaText);
-      refreshHealth();
+          setBanner("");
+          showCharacterReply(data.reply, metaText);
+          refreshHealth();
+          refreshTodos(false);
+        } else if (eventName === "error") {
+          setCharacterState("idle");
+          setBanner(data.message || "처리 중 오류가 발생했습니다.", true);
+          refreshHealth();
+        }
+      });
     } catch (err) {
       if (err.name === "AbortError") return;
       setCharacterState("idle");
@@ -600,43 +882,56 @@
 
     unlockAudioPlayback();
     stopTtsPlayback(false);
+    clearLiveToolFeed();
 
     const controller = new AbortController();
     activeAbortController = controller;
-    setCharacterState("thinking", "질문을 읽고 답변을 생각하고 있어요...");
-    setBusy(true, "답변을 생성하는 중입니다...");
+    setCharacterState("thinking", "질문을 분석하고 필요한 도구를 확인하고 있어요...");
+    setBusy(true, "에이전트가 요청을 처리하는 중입니다...");
 
     const nextConversation = [...conversation, { role: "user", content: trimmed }];
     const userNode = appendMessage("user", trimmed, "텍스트 입력");
     showUserUtterance(trimmed);
     textInput.value = "";
+    let answered = false;
 
     try {
-      const res = await fetch("/api/chat", {
+      const res = await fetch("/api/chat/stream", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ messages: nextConversation }),
         signal: controller.signal,
       });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(data.detail || `요청 실패 (HTTP ${res.status})`);
-      }
 
-      const metaText = `${data.model || "LLM"} · LLM ${data.llm_elapsed_sec}s`;
-      conversation = [...nextConversation, { role: "assistant", content: data.reply }];
-      appendMessage("assistant", data.reply, metaText);
-      updateHistoryCount();
+      await consumeSseResponse(res, (eventName, data) => {
+        if (eventName === "tool_start") {
+          handleToolStart(data);
+        } else if (eventName === "tool_end") {
+          handleToolEnd(data);
+        } else if (eventName === "answer") {
+          answered = true;
+          const toolInfo = data.tool_count > 0 ? ` · 도구 ${data.tool_count}회` : "";
+          const metaText = `${data.model || "LLM"}${toolInfo} · LLM ${data.llm_elapsed_sec}s`;
+          conversation = [...nextConversation, { role: "assistant", content: data.reply }];
+          appendMessage("assistant", data.reply, metaText);
+          updateHistoryCount();
 
-      setBanner("");
-      showCharacterReply(data.reply, metaText);
+          setBanner("");
+          showCharacterReply(data.reply, metaText);
+          refreshTodos(false);
+        } else if (eventName === "error") {
+          throw new Error(data.message || "답변 생성 중 오류가 발생했습니다.");
+        }
+      });
     } catch (err) {
       if (err.name === "AbortError") return;
-      if (userNode && userNode.parentNode) {
-        userNode.remove();
+      if (!answered) {
+        if (userNode && userNode.parentNode) {
+          userNode.remove();
+        }
+        textInput.value = trimmed;
       }
       setCharacterState("idle");
-      textInput.value = trimmed;
       setBanner(err.message || "답변 생성 중 오류가 발생했습니다.", true);
     } finally {
       if (activeAbortController === controller) {
@@ -720,8 +1015,19 @@
     }, 2500);
   }
 
+  function toggleTodoPanel(forceState) {
+    const willShow = typeof forceState === "boolean" ? forceState : todoPanel.classList.contains("hidden");
+    todoPanel.classList.toggle("hidden", !willShow);
+    todoToggleBtn.classList.toggle("active-toggle", willShow);
+    todoToggleBtn.setAttribute("aria-expanded", String(willShow));
+  }
+
   micBtn.addEventListener("click", toggleRecording);
   characterAvatarBtn.addEventListener("click", toggleRecording);
+
+  todoToggleBtn.addEventListener("click", () => toggleTodoPanel());
+  collapseTodoBtn.addEventListener("click", () => toggleTodoPanel(false));
+  refreshTodosBtn.addEventListener("click", () => refreshTodos(true));
 
   voiceSelect.addEventListener("change", () => {
     try {
@@ -829,7 +1135,8 @@
     }
     conversation = [];
     lastReplyForTts = "";
-    chatContainer.innerHTML = "";
+    chatContainer.replaceChildren();
+    clearLiveToolFeed();
     userSpeechPill.classList.add("hidden");
     lastUserText.textContent = "";
     latestReplyBox.classList.add("hidden");
@@ -856,4 +1163,5 @@
   drawIdleLine();
   updateHistoryCount();
   refreshHealth();
+  refreshTodos(false);
 })();
