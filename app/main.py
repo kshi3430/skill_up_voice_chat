@@ -15,7 +15,7 @@ from app.agent import run_agent, run_agent_stream
 from app.config import settings
 from app.llm import LLMServiceError, llm_service
 from app.stt import AudioDecodeError, stt_service
-from app.tools import TOOL_LABELS, todo_store
+from app.tools import TOOL_LABELS, ToolInputError, todo_store
 from app.tts import TTSServiceError, tts_service
 
 logging.basicConfig(
@@ -49,6 +49,15 @@ class ChatRequest(BaseModel):
 class TTSRequest(BaseModel):
     text: str = Field(..., min_length=1, max_length=4000)
     voice: str | None = Field(default=None, max_length=32)
+
+
+class TodoCreateRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=200)
+    due: str = Field(default="", max_length=100)
+
+
+class TodoUpdateRequest(BaseModel):
+    done: bool | None = None
 
 
 def _format_sse(event: str, payload: dict[str, Any]) -> str:
@@ -121,6 +130,38 @@ async def health() -> dict:
 async def get_todos() -> dict:
     todos = await run_in_threadpool(todo_store.list_todos)
     return {"status": "ok", "todos": todos}
+
+
+@app.post("/api/todos")
+async def create_todo(req: TodoCreateRequest) -> dict:
+    try:
+        item = await run_in_threadpool(todo_store.add_todo, req.title, req.due)
+    except ToolInputError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    todos = await run_in_threadpool(todo_store.list_todos)
+    return {"status": "ok", "todo": item, "todos": todos}
+
+
+@app.patch("/api/todos/{todo_id}")
+async def update_todo(todo_id: int, req: TodoUpdateRequest) -> dict:
+    try:
+        item = await run_in_threadpool(todo_store.set_todo_done, todo_id, req.done)
+    except ToolInputError as exc:
+        code = 404 if "찾을 수 없습니다" in str(exc) else 400
+        raise HTTPException(status_code=code, detail=str(exc)) from exc
+    todos = await run_in_threadpool(todo_store.list_todos)
+    return {"status": "ok", "todo": item, "todos": todos}
+
+
+@app.delete("/api/todos/{todo_id}")
+async def remove_todo(todo_id: int) -> dict:
+    try:
+        removed = await run_in_threadpool(todo_store.delete_todo, todo_id)
+    except ToolInputError as exc:
+        code = 404 if "찾을 수 없습니다" in str(exc) else 400
+        raise HTTPException(status_code=code, detail=str(exc)) from exc
+    todos = await run_in_threadpool(todo_store.list_todos)
+    return {"status": "ok", "deleted": removed, "todos": todos}
 
 
 @app.post("/api/tts")

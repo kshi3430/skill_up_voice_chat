@@ -234,6 +234,23 @@ class AgentAndStreamingTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(len(todos_list), 1)
                     self.assertEqual(todos_list[0]["title"], "클라우드플레어 시연")
 
+                    # UI 직접 일정 추가(POST), 완료 토글(PATCH), 삭제(DELETE) REST API 검증
+                    r_create = await client.post("/api/todos", json={"title": "직접 추가한 일정", "due": "내일 10시"})
+                    self.assertEqual(r_create.status_code, 200)
+                    created_id = r_create.json()["todo"]["id"]
+                    self.assertEqual(len(r_create.json()["todos"]), 2)
+
+                    r_patch = await client.patch(f"/api/todos/{created_id}", json={"done": True})
+                    self.assertEqual(r_patch.status_code, 200)
+                    self.assertTrue(r_patch.json()["todo"]["done"])
+
+                    r_del = await client.delete(f"/api/todos/{created_id}")
+                    self.assertEqual(r_del.status_code, 200)
+                    self.assertEqual(len(r_del.json()["todos"]), 1)
+
+                    r_del_missing = await client.delete(f"/api/todos/{created_id}")
+                    self.assertEqual(r_del_missing.status_code, 404)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

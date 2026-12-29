@@ -34,6 +34,10 @@
   const todoToggleBtn = document.getElementById("todoToggleBtn");
   const todoPanel = document.getElementById("todoPanel");
   const todoCountBadge = document.getElementById("todoCountBadge");
+  const todoAddForm = document.getElementById("todoAddForm");
+  const todoTitleInput = document.getElementById("todoTitleInput");
+  const todoDueInput = document.getElementById("todoDueInput");
+  const todoAddBtn = document.getElementById("todoAddBtn");
   const todoList = document.getElementById("todoList");
   const refreshTodosBtn = document.getElementById("refreshTodosBtn");
   const collapseTodoBtn = document.getElementById("collapseTodoBtn");
@@ -525,9 +529,18 @@
       const row = document.createElement("div");
       row.className = `todo-item${item.done ? " done" : ""}`;
 
-      const dot = document.createElement("span");
+      const dot = document.createElement("button");
+      dot.type = "button";
       dot.className = "todo-status-dot";
+      dot.title = item.done ? "미완료로 변경" : "완료로 체크";
+      dot.setAttribute("aria-label", item.done ? "미완료로 변경" : "완료로 체크");
       dot.textContent = item.done ? "✓" : String(item.id ?? "");
+      dot.addEventListener("click", () => {
+        dot.disabled = true;
+        toggleTodoItemDone(item.id, !item.done).finally(() => {
+          dot.disabled = false;
+        });
+      });
 
       const body = document.createElement("div");
       body.className = "todo-body";
@@ -546,8 +559,78 @@
       meta.textContent = metaParts.join(" · ");
       body.appendChild(meta);
 
-      row.append(dot, body);
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "todo-delete-btn";
+      delBtn.title = "일정 삭제";
+      delBtn.setAttribute("aria-label", `일정 #${item.id} 삭제`);
+      delBtn.textContent = "✕";
+      delBtn.addEventListener("click", () => {
+        delBtn.disabled = true;
+        deleteTodoItem(item.id).finally(() => {
+          delBtn.disabled = false;
+        });
+      });
+
+      row.append(dot, body, delBtn);
       todoList.appendChild(row);
+    }
+  }
+
+  async function addTodoFromUi(title, due) {
+    const cleanTitle = title.trim();
+    if (!cleanTitle) return;
+    todoAddBtn.disabled = true;
+    try {
+      const res = await fetch("/api/todos", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: cleanTitle, due: due.trim() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || "일정 추가에 실패했습니다.");
+      }
+      todoTitleInput.value = "";
+      todoDueInput.value = "";
+      renderTodos(data.todos || []);
+    } catch (err) {
+      setBanner(err.message || "일정 추가 중 오류가 발생했습니다.", true);
+    } finally {
+      todoAddBtn.disabled = false;
+      todoTitleInput.focus();
+    }
+  }
+
+  async function toggleTodoItemDone(todoId, nextDone) {
+    try {
+      const res = await fetch(`/api/todos/${encodeURIComponent(todoId)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ done: nextDone }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || "일정 상태 변경에 실패했습니다.");
+      }
+      renderTodos(data.todos || []);
+    } catch (err) {
+      setBanner(err.message || "일정 상태 변경 중 오류가 발생했습니다.", true);
+    }
+  }
+
+  async function deleteTodoItem(todoId) {
+    try {
+      const res = await fetch(`/api/todos/${encodeURIComponent(todoId)}`, {
+        method: "DELETE",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || "일정 삭제에 실패했습니다.");
+      }
+      renderTodos(data.todos || []);
+    } catch (err) {
+      setBanner(err.message || "일정 삭제 중 오류가 발생했습니다.", true);
     }
   }
 
@@ -1028,6 +1111,10 @@
   todoToggleBtn.addEventListener("click", () => toggleTodoPanel());
   collapseTodoBtn.addEventListener("click", () => toggleTodoPanel(false));
   refreshTodosBtn.addEventListener("click", () => refreshTodos(true));
+  todoAddForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    addTodoFromUi(todoTitleInput.value, todoDueInput.value);
+  });
 
   voiceSelect.addEventListener("change", () => {
     try {

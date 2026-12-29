@@ -433,16 +433,19 @@ class TodoStore:
             self._save_locked(state)
             return item
 
-    def complete_todo(self, todo_id: Any) -> dict[str, Any]:
+    def set_todo_done(self, todo_id: Any, done: bool | None = None) -> dict[str, Any]:
         target_id = self._coerce_id(todo_id)
         with self._lock:
             state = self._load_locked()
             for item in state["todos"]:
                 if int(item.get("id", -1)) == target_id:
-                    item["done"] = True
+                    item["done"] = (not bool(item.get("done"))) if done is None else bool(done)
                     self._save_locked(state)
                     return dict(item)
         raise ToolInputError(f"ID가 {target_id}인 일정을 찾을 수 없습니다.")
+
+    def complete_todo(self, todo_id: Any) -> dict[str, Any]:
+        return self.set_todo_done(todo_id, True)
 
     def delete_todo(self, todo_id: Any) -> dict[str, Any]:
         target_id = self._coerce_id(todo_id)

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>음성 AI 에이전트 시연</title>
-  <link rel="stylesheet" href="/static/styles.css?v=5" />
+  <link rel="stylesheet" href="/static/styles.css?v=6" />
 </head>
 <body>
   <div class="app-shell">
@@ -50,7 +50,29 @@
             <button id="collapseTodoBtn" class="icon-ghost-btn" type="button" title="일정 패널 접기">접기</button>
           </div>
         </div>
-        <p class="todo-hint">"내일 3시 회의 일정 추가해줘", "1번 일정 완료해줘"처럼 말해보세요.</p>
+        <form id="todoAddForm" class="todo-add-form" autocomplete="off">
+          <input
+            id="todoTitleInput"
+            class="todo-input"
+            type="text"
+            maxlength="200"
+            placeholder="새 일정 제목..."
+            aria-label="새 일정 제목"
+            required
+          />
+          <div class="todo-add-row">
+            <input
+              id="todoDueInput"
+              class="todo-input todo-due-input"
+              type="text"
+              maxlength="100"
+              placeholder="기한/시간 (선택)"
+              aria-label="일정 기한"
+            />
+            <button id="todoAddBtn" class="todo-add-btn" type="submit">추가</button>
+          </div>
+        </form>
+        <p class="todo-hint">직접 추가하거나 음성으로 "내일 3시 회의 추가해줘"처럼 말해보세요.</p>
         <div id="todoList" class="todo-list" aria-live="polite"></div>
       </aside>
 
@@ -204,6 +226,6 @@
     </aside>
   </div>
 
-  <script src="/static/app.js?v=5"></script>
+  <script src="/static/app.js?v=6"></script>
 </body>
 </html>

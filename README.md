@@ -52,6 +52,9 @@ voice-chat-demo/
 | `GET` | `/` | 웹 에이전트 UI |
 | `GET` | `/api/health` | STT, Ollama, TTS 및 등록된 에이전트 도구 상태 |
 | `GET` | `/api/todos` | 현재 저장된 일정 리스트 조회 |
+| `POST` | `/api/todos` | 웹 UI에서 새 일정 직접 추가 |
+| `PATCH` | `/api/todos/{todo_id}` | 웹 UI에서 일정 완료/미완료 토글 |
+| `DELETE` | `/api/todos/{todo_id}` | 웹 UI에서 일정 직접 삭제 |
 | `POST` | `/api/voice-chat/stream` | 오디오 업로드 → SSE 실시간 이벤트(`stt_done`, `tool_start`, `tool_end`, `answer`, `error`) |
 | `POST` | `/api/chat/stream` | 텍스트 입력 → SSE 실시간 이벤트(`tool_start`, `tool_end`, `answer`, `error`) |
 | `POST` | `/api/voice-chat` / `/api/chat` | 기존 비스트리밍 JSON 호환 엔드포인트 (`tool_events` 포함) |
