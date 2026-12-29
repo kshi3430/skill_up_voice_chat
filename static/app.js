@@ -43,6 +43,7 @@
   const collapseTodoBtn = document.getElementById("collapseTodoBtn");
 
   const historyToggleBtn = document.getElementById("historyToggleBtn");
+  const downloadTxtBtn = document.getElementById("downloadTxtBtn");
   const historyDrawer = document.getElementById("historyDrawer");
   const closeHistoryBtn = document.getElementById("closeHistoryBtn");
   const keyboardToggleBtn = document.getElementById("keyboardToggleBtn");
@@ -299,6 +300,39 @@
   function updateHistoryCount() {
     const turnCount = Math.floor(conversation.length / 2);
     historyToggleBtn.textContent = `대화 기록 (${turnCount})`;
+  }
+
+  function downloadConversationAsTxt() {
+    if (!conversation || conversation.length === 0) {
+      setBanner("아직 저장할 대화 내용이 없습니다. 먼저 대화를 시작해 보세요.", true);
+      return false;
+    }
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, "0");
+    const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+    const readableTime = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+
+    const lines = [
+      "=== 음성 AI 에이전트 대화 기록 ===",
+      `저장 시각: ${readableTime}`,
+      `총 메시지 수: ${conversation.length}`,
+      "",
+    ];
+    for (const msg of conversation) {
+      const speaker = msg.role === "user" ? "[사용자]" : "[AI 에이전트]";
+      lines.push(`${speaker}\n${msg.content}\n`);
+    }
+
+    const blob = new Blob(["\uFEFF" + lines.join("\n")], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `voice-chat-${stamp}.txt`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    return true;
   }
 
   function showUserUtterance(text) {
@@ -950,6 +984,9 @@
 
           setBanner("");
           showCharacterReply(data.reply, metaText);
+          if (data.download_txt) {
+            downloadConversationAsTxt();
+          }
           refreshHealth();
           refreshTodos(false);
         } else if (eventName === "error") {
@@ -1012,6 +1049,9 @@
 
           setBanner("");
           showCharacterReply(data.reply, metaText);
+          if (data.download_txt) {
+            downloadConversationAsTxt();
+          }
           refreshTodos(false);
         } else if (eventName === "error") {
           throw new Error(data.message || "답변 생성 중 오류가 발생했습니다.");
@@ -1182,6 +1222,12 @@
   historyToggleBtn.addEventListener("click", () => {
     const hidden = historyDrawer.classList.toggle("hidden");
     historyToggleBtn.setAttribute("aria-expanded", String(!hidden));
+  });
+
+  downloadTxtBtn.addEventListener("click", () => {
+    if (downloadConversationAsTxt()) {
+      setBanner("대화 내용을 내 컴퓨터에 .txt 파일로 다운로드했습니다.");
+    }
   });
 
   closeHistoryBtn.addEventListener("click", () => {

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, AsyncGenerator
@@ -22,6 +24,9 @@ from app.tools import (
 
 logger = logging.getLogger(__name__)
 
+_TOOL_CALL_TAG_RE = re.compile(r"<tool_call>\s*(\{[\s\S]*?\})\s*</tool_call>", re.IGNORECASE)
+_CODE_JSON_RE = re.compile(r"```(?:json)?\s*(\{[\s\S]*?\})\s*```", re.IGNORECASE)
+
 
 @dataclass
 class AgentResult:
@@ -31,18 +36,69 @@ class AgentResult:
     tool_events: list[dict[str, Any]] = field(default_factory=list)
 
 
+def _try_parse_inline_tool_json(raw_json: str) -> dict[str, Any] | None:
+    try:
+        obj = json.loads(raw_json)
+    except ValueError:
+        return None
+    if not isinstance(obj, dict):
+        return None
+
+    # {"name": "add_todo", "arguments": {...}} 또는 {"function": {"name": ..., "arguments": ...}}
+    if isinstance(obj.get("function"), dict):
+        fn = obj["function"]
+        name = fn.get("name")
+        args = fn.get("arguments", {})
+    else:
+        name = obj.get("name") or obj.get("tool")
+        args = obj.get("arguments", obj.get("parameters", {}))
+
+    if isinstance(name, str) and name.strip() in TOOL_LABELS:
+        return {"function": {"name": name.strip(), "arguments": args}}
+    return None
+
+
 def _extract_tool_calls(message: dict[str, Any]) -> list[dict[str, Any]]:
+    """표준 tool_calls 배열과 Qwen2.5 4-bit의 <tool_call> 텍스트 출력을 모두 인식."""
     raw_calls = message.get("tool_calls")
-    if not isinstance(raw_calls, list):
-        return []
     valid: list[dict[str, Any]] = []
-    for item in raw_calls:
-        if not isinstance(item, dict):
-            continue
-        fn = item.get("function")
-        if isinstance(fn, dict) and isinstance(fn.get("name"), str) and fn["name"].strip():
-            valid.append(item)
+    if isinstance(raw_calls, list):
+        for item in raw_calls:
+            if not isinstance(item, dict):
+                continue
+            fn = item.get("function")
+            if isinstance(fn, dict) and isinstance(fn.get("name"), str) and fn["name"].strip():
+                valid.append(item)
+    if valid:
+        return valid
+
+    content = (message.get("content") or "").strip()
+    if not content:
+        return []
+
+    # 1) <tool_call>{...}</tool_call> 태그 감지
+    for match in _TOOL_CALL_TAG_RE.findall(content):
+        parsed = _try_parse_inline_tool_json(match)
+        if parsed:
+            valid.append(parsed)
+    if valid:
+        return valid
+
+    # 2) 코드블록 또는 순수 JSON 단일 도구 호출 감지
+    candidates = _CODE_JSON_RE.findall(content)
+    if not candidates and content.startswith("{") and content.endswith("}"):
+        candidates = [content]
+    for cand in candidates:
+        parsed = _try_parse_inline_tool_json(cand)
+        if parsed:
+            valid.append(parsed)
+
     return valid
+
+
+def _clean_final_reply(text: str) -> str:
+    cleaned = _TOOL_CALL_TAG_RE.sub("", text or "").strip()
+    return cleaned
 
 
 async def run_agent_stream(
@@ -70,15 +126,15 @@ async def run_agent_stream(
     start_time = time.perf_counter()
     tool_exec_count = 0
     limit_reached = False
+    download_txt_requested = False
 
     while True:
-        # 한도에 도달한 뒤에는 tools 스키마를 제외하고 최종 답변만 생성하도록 유도
         active_tools = None if limit_reached else OLLAMA_TOOLS_SCHEMA
         assistant_msg = await llm_service.call_chat_raw(messages=messages, tools=active_tools)
         tool_calls = [] if limit_reached else _extract_tool_calls(assistant_msg)
 
         if not tool_calls:
-            reply = (assistant_msg.get("content") or "").strip()
+            reply = _clean_final_reply(assistant_msg.get("content") or "")
             if not reply:
                 raise LLMServiceError("대화 모델이 빈 응답을 반환했습니다.")
             yield (
@@ -88,15 +144,15 @@ async def run_agent_stream(
                     "model": settings.ollama_model,
                     "llm_elapsed_sec": round(time.perf_counter() - start_time, 2),
                     "tool_count": tool_exec_count,
+                    "download_txt": download_txt_requested,
                 },
             )
             return
 
-        # assistant의 tool_calls 메시지를 대화 컨텍스트에 기록
         messages.append(
             {
                 "role": "assistant",
-                "content": assistant_msg.get("content") or "",
+                "content": _clean_final_reply(assistant_msg.get("content") or ""),
                 "tool_calls": tool_calls,
             }
         )
@@ -143,6 +199,8 @@ async def run_agent_stream(
             )
 
             outcome = await execute_tool(tool_name, raw_args)
+            if outcome.download_txt:
+                download_txt_requested = True
 
             yield (
                 "tool_end",
@@ -158,6 +216,7 @@ async def run_agent_stream(
                     "result_summary": outcome.result_summary,
                     "detail": outcome.detail,
                     "todos_changed": outcome.todos_changed,
+                    "download_txt": outcome.download_txt,
                 },
             )
 

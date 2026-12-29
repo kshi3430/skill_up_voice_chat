@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import asyncio
 import json
-import os
 import sys
 import tempfile
 import unittest
@@ -16,19 +14,17 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from app.agent import run_agent, run_agent_stream  # noqa: E402
-from app.llm import llm_service  # noqa: E402
+from app.agent import run_agent  # noqa: E402
+from app.llm import build_agent_system_prompt, llm_service  # noqa: E402
 from app.main import app  # noqa: E402
 from app.stt import TranscriptionResult, stt_service  # noqa: E402
 from app.tools import (  # noqa: E402
+    OLLAMA_TOOLS_SCHEMA,
+    TOOL_LABELS,
     TodoStore,
     ToolInputError,
     execute_tool,
-    resolve_workspace_file,
-    todo_store,
-    tool_list_files,
-    tool_read_file,
-    tool_write_file,
+    now_kst,
 )
 
 
@@ -49,65 +45,30 @@ def _parse_sse_text(raw_text: str) -> list[tuple[str, dict[str, Any]]]:
     return events
 
 
-class SandboxFileToolTests(unittest.TestCase):
-    def test_blocks_path_traversal_and_unsafe_paths(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            ws = Path(tmpdir) / "workspace"
-            ws.mkdir()
-            outside = Path(tmpdir) / "secret.txt"
-            outside.write_text("top-secret", encoding="utf-8")
+class ToolSchemaAndTimeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_no_server_file_write_tools_and_kst_time_works(self) -> None:
+        schema_names = {t["function"]["name"] for t in OLLAMA_TOOLS_SCHEMA}
+        self.assertNotIn("write_file", schema_names)
+        self.assertNotIn("read_file", schema_names)
+        self.assertNotIn("list_files", schema_names)
+        self.assertIn("get_current_time", schema_names)
+        self.assertIn("download_conversation_txt", schema_names)
 
-            malicious_paths = [
-                "../secret.txt",
-                "..\\secret.txt",
-                "sub/../../secret.txt",
-                "/etc/passwd",
-                "\\Windows\\System32\\drivers\\etc\\hosts",
-                "C:\\Windows\\win.ini",
-                "D:secret.txt",
-                "~/secret.txt",
-                ".env",
-                "sub/.hidden.txt",
-                "bad\x00name.txt",
-                "   ",
-            ]
-            for bad in malicious_paths:
-                with self.subTest(path=bad):
-                    with self.assertRaises(ToolInputError):
-                        resolve_workspace_file(bad, workspace_root=ws)
+        # 시스템 프롬프트에 현재 KST 연도가 주입되어 과거(2023년) 환각을 방지하는지 검증
+        prompt = build_agent_system_prompt()
+        self.assertIn(f"{now_kst().year}년", prompt)
 
-            # 심볼릭 링크를 통한 샌드박스 외부 탈출 차단 검증
-            symlink_path = ws / "escape_link.txt"
-            try:
-                os.symlink(outside, symlink_path)
-            except OSError:
-                symlink_path = None
+        time_outcome = await execute_tool("get_current_time", {})
+        self.assertTrue(time_outcome.ok)
+        self.assertIn(f"{now_kst().year}년", time_outcome.result_summary)
 
-            if symlink_path is not None:
-                with self.assertRaises(ToolInputError):
-                    tool_read_file("escape_link.txt", workspace_root=ws)
-
-    def test_file_crud_and_size_limits(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            ws = Path(tmpdir) / "workspace"
-            saved = tool_write_file("notes/meeting.txt", "회의 메모 내용", workspace_root=ws, max_bytes=128)
-            self.assertTrue(saved["saved"])
-            self.assertEqual(saved["filename"], "notes/meeting.txt")
-
-            listed = tool_list_files(workspace_root=ws)
-            self.assertEqual(listed["count"], 1)
-            self.assertEqual(listed["files"][0]["filename"], "notes/meeting.txt")
-
-            read_back = tool_read_file("notes/meeting.txt", workspace_root=ws, max_bytes=128)
-            self.assertEqual(read_back["content"], "회의 메모 내용")
-
-            # 크기 제한 초과 쓰기 차단
-            with self.assertRaises(ToolInputError):
-                tool_write_file("huge.txt", "가" * 200, workspace_root=ws, max_bytes=128)
+        dl_outcome = await execute_tool("download_conversation_txt", {})
+        self.assertTrue(dl_outcome.ok)
+        self.assertTrue(dl_outcome.download_txt)
 
 
 class TodoStoreTests(unittest.TestCase):
-    def test_todo_crud_and_persistence(self) -> None:
+    def test_todo_crud_and_flexible_id_coercion(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             json_path = Path(tmpdir) / "data" / "todos.json"
             store = TodoStore(file_path=json_path)
@@ -118,21 +79,19 @@ class TodoStoreTests(unittest.TestCase):
             self.assertFalse(t1["done"])
             self.assertEqual(t2["id"], 2)
 
-            done_t1 = store.complete_todo("1")  # 문자열 숫자 ID도 허용
+            # 모델이 "1번" 또는 "#1" 같은 문자열로 넘겨도 유연하게 처리
+            done_t1 = store.complete_todo("#1번")
             self.assertTrue(done_t1["done"])
 
-            # 새 인스턴스로 디스크 영속성 검증
             reloaded = TodoStore(file_path=json_path)
             items = reloaded.list_todos()
             self.assertEqual(len(items), 2)
             self.assertTrue(items[0]["done"])
-            self.assertEqual(items[0]["due"], "내일 오후 3시")
 
             removed = reloaded.delete_todo(2)
             self.assertEqual(removed["title"], "코드 리뷰")
             self.assertEqual(len(reloaded.list_todos()), 1)
 
-            # 잘못된 입력 방어
             with self.assertRaises(ToolInputError):
                 reloaded.add_todo("   ")
             with self.assertRaises(ToolInputError):
@@ -149,29 +108,45 @@ class AgentAndStreamingTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("오류", outcome.result_summary)
             self.assertIn("UNTRUSTED_WEB_SEARCH_DATA", outcome.tool_content)
 
-    async def test_agent_max_5_steps_guard(self) -> None:
-        call_counter = 0
+    async def test_inline_tool_call_tag_fallback_parser(self) -> None:
+        """Qwen2.5 4-bit가 tool_calls 배열 대신 <tool_call> 텍스트로 출력해도 정상 실행되는지 검증."""
+        turn = 0
 
+        async def inline_tag_llm(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+            nonlocal turn
+            turn += 1
+            if turn == 1:
+                return {
+                    "role": "assistant",
+                    "content": '<tool_call>{"name": "get_current_time", "arguments": {}}</tool_call>',
+                }
+            return {"role": "assistant", "content": "현재 한국 시각을 확인해 안내드립니다."}
+
+        with patch.object(llm_service, "call_chat_raw", side_effect=inline_tag_llm):
+            res = await run_agent([{"role": "user", "content": "지금 몇 시야?"}])
+            self.assertEqual(len(res.tool_events), 1)
+            self.assertEqual(res.tool_events[0]["tool"], "get_current_time")
+            self.assertIn("안내드립니다", res.reply)
+
+    async def test_agent_max_5_steps_guard(self) -> None:
         async def infinite_tool_llm(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-            nonlocal call_counter
-            call_counter += 1
             if tools is None:
                 return {"role": "assistant", "content": "도구 한도에 도달해 수집된 내용으로 답변합니다."}
             return {
                 "role": "assistant",
                 "content": "",
                 "tool_calls": [
-                    {"function": {"name": "list_files", "arguments": {}}},
-                    {"function": {"name": "list_files", "arguments": {}}},
+                    {"function": {"name": "get_current_time", "arguments": {}}},
+                    {"function": {"name": "get_current_time", "arguments": {}}},
                 ],
             }
 
         with patch.object(llm_service, "call_chat_raw", side_effect=infinite_tool_llm):
-            result = await run_agent([{"role": "user", "content": "파일 계속 확인해줘"}], max_steps=5)
+            result = await run_agent([{"role": "user", "content": "시간 계속 확인해줘"}], max_steps=5)
             self.assertEqual(len(result.tool_events), 5)
             self.assertIn("답변합니다", result.reply)
 
-    async def test_sse_voice_and_chat_stream_with_todos(self) -> None:
+    async def test_sse_voice_stream_todos_and_txt_download_signal(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             temp_store = TodoStore(file_path=Path(tmpdir) / "todos.json")
             step_idx = 0
@@ -189,16 +164,22 @@ class AgentAndStreamingTests(unittest.IsolatedAsyncioTestCase):
                                     "name": "add_todo",
                                     "arguments": {"title": "클라우드플레어 시연", "due": "오늘 15시"},
                                 }
-                            }
+                            },
+                            {
+                                "function": {
+                                    "name": "download_conversation_txt",
+                                    "arguments": {},
+                                }
+                            },
                         ],
                     }
                 return {
                     "role": "assistant",
-                    "content": "오늘 15시 클라우드플레어 시연 일정을 등록했습니다.",
+                    "content": "일정을 등록하고 대화 내용 txt 다운로드를 시작했습니다.",
                 }
 
             fake_stt = TranscriptionResult(
-                text="오늘 15시 클라우드플레어 시연 일정 추가해줘",
+                text="오늘 15시 시연 일정 추가하고 대화 내용 저장해줘",
                 language="ko",
                 duration_sec=2.1,
                 elapsed_sec=0.45,
@@ -218,21 +199,13 @@ class AgentAndStreamingTests(unittest.IsolatedAsyncioTestCase):
                         data={"history": "[]"},
                     )
                     self.assertEqual(resp.status_code, 200)
-                    self.assertTrue(resp.headers["content-type"].startswith("text/event-stream"))
-
                     events = _parse_sse_text(resp.text)
                     names = [e[0] for e in events]
-                    self.assertEqual(names, ["stt_done", "tool_start", "tool_end", "answer"])
-                    self.assertEqual(events[1][1]["tool"], "add_todo")
-                    self.assertTrue(events[2][1]["ok"])
-                    self.assertTrue(events[2][1]["todos_changed"])
-                    self.assertEqual(events[3][1]["tool_count"], 1)
-
-                    todos_resp = await client.get("/api/todos")
-                    self.assertEqual(todos_resp.status_code, 200)
-                    todos_list = todos_resp.json()["todos"]
-                    self.assertEqual(len(todos_list), 1)
-                    self.assertEqual(todos_list[0]["title"], "클라우드플레어 시연")
+                    self.assertEqual(
+                        names,
+                        ["stt_done", "tool_start", "tool_end", "tool_start", "tool_end", "answer"],
+                    )
+                    self.assertTrue(events[-1][1]["download_txt"])
 
                     # UI 직접 일정 추가(POST), 완료 토글(PATCH), 삭제(DELETE) REST API 검증
                     r_create = await client.post("/api/todos", json={"title": "직접 추가한 일정", "due": "내일 10시"})

@@ -17,7 +17,7 @@ from app.agent import run_agent, run_agent_stream
 from app.config import settings
 from app.llm import LLMServiceError, llm_service
 from app.stt import AudioDecodeError, stt_service
-from app.tools import TOOL_LABELS, ToolInputError, todo_store
+from app.tools import TOOL_LABELS, ToolInputError, format_now_kst, todo_store
 from app.tts import TTSServiceError, tts_service
 
 logging.basicConfig(
@@ -50,7 +50,7 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="Voice Agent Demo", version="0.3.0", lifespan=lifespan)
+app = FastAPI(title="Voice Agent Demo", version="0.4.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
@@ -133,6 +133,8 @@ async def health() -> dict:
     ollama_status = await llm_service.check_health()
     return {
         "status": "ok",
+        "version": "0.4.0",
+        "server_time_kst": format_now_kst(),
         "stt": stt_service.status(),
         "llm": ollama_status,
         "tts": tts_service.status(),

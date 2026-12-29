@@ -21,6 +21,21 @@ if (Test-Path ".env") {
     }
 }
 
+# 기존 구버전 서버 프로세스가 동일 포트를 점유 중이면 자동 종료해 최신 코드가 확실히 반영되도록 보장
+try {
+    $existingConns = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
+    if ($existingConns) {
+        $pids = $existingConns | Select-Object -ExpandProperty OwningProcess -Unique
+        foreach ($procId in $pids) {
+            if ($procId -and $procId -gt 4) {
+                Write-Host "포트 $Port 점유 중인 이전 서버 프로세스(PID: $procId)를 종료합니다..." -ForegroundColor Yellow
+                Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue
+            }
+        }
+        Start-Sleep -Milliseconds 600
+    }
+} catch {}
+
 if ($NoTunnel) {
     $Tunnel = "none"
 }
@@ -37,5 +52,5 @@ if ($Tunnel -eq "cloudflared") {
     Start-Process powershell -ArgumentList "-NoExit", "-Command", "ssh -o StrictHostKeyChecking=no -o PubkeyAuthentication=no -p 443 -R0:127.0.0.1:$Port free.pinggy.io"
 }
 
-Write-Host "음성 AI 대화 서버 시작: http://127.0.0.1:$Port" -ForegroundColor Green
+Write-Host "음성 AI 에이전트 서버 시작 (v0.4.0): http://127.0.0.1:$Port" -ForegroundColor Green
 & .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port $Port

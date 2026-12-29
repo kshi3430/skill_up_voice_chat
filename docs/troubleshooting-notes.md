@@ -60,3 +60,18 @@
 - **해결 방법**:
   - SSH 포트 443 기반 터널(`free.pinggy.io`)로 우회하여 외부 HTTPS 시연 링크 정상 개통 확인.
   - `scripts/start_windows.ps1`에 `-Tunnel cloudflared|pinggy|none` 옵션을 추가하고, 로컬 Ollama(`127.0.0.1:11434`) 호출 시 VPN/시스템 프록시 간섭을 막기 위해 `httpx.AsyncClient(trust_env=False)` 적용.
+
+---
+
+## 6. LLM 과거 날짜(`2023년`) 환각, 도구 미호출 및 한국 네트워크 DuckDuckGo 타임아웃
+
+- **증상**:
+  - 오늘 날짜를 물었을 때 `qwen2.5:7b`가 사전학습 시점인 `2023년 9월`로 답하고 도구가 기대대로 호출되지 않음.
+  - 한국어 쿼리로 `ddgs` 기본 백엔드(`html.duckduckgo.com`) 호출 시 8초 타임아웃 발생.
+- **확인한 원인**:
+  - 시스템 프롬프트에 현재 한국 표준시(KST)가 주입되지 않았고, `"일상 질문에는 도구를 호출하지 말라"`는 문구와 높은 기본 `temperature`로 인해 4비트 양자화 모델이 도구 호출을 생략함.
+  - `ddgs`의 `duckduckgo` HTML 엔드포인트가 현재 네트워크에서 타임아웃됨.
+- **해결 방법**:
+  - 매 요청 시 시스템 프롬프트에 실시간 한국 표준시(KST)를 자동 주입하고 `get_current_time` 도구를 추가했으며, `temperature=0.2` 및 `<tool_call>` 인라인 JSON 폴백 파서를 적용.
+  - `web_search`에서 타임아웃을 유발하는 `duckduckgo` HTML 백엔드를 제외(`yahoo,startpage,wikipedia`, `region="ko-kr"`)하고 Google News 한국어 RSS 및 한국어 위키백과 API 다중 폴백을 결합해 `1.5~3.7초` 내 검색 성공 확인.
+  - 서버 파일 작성 도구를 제거하고 사용자 브라우저 `.txt` 다운로드(`download_conversation_txt` 및 UI 버튼)로 단순화했으며, `start_windows.ps1`에서 기존 `8000`번 포트 구버전 프로세스를 자동 종료 후 기동하도록 개선.
