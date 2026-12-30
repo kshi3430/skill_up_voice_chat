@@ -15,6 +15,11 @@ function Utterance({ entry, player, locked }: { entry: Entry, player: Player, lo
     <div className="row from">
       <Flag farmer={ko}/><strong>{ko ? '농가' : '근로자'}</strong>
       <span>{ko ? '한국어' : 'Tiếng Việt'}</span>
+      {m.detected_crop && (
+        <span className={'topicBadge' + (m.detected_crop === '일상' ? ' daily' : '')}>
+          {m.detected_crop === '일상' ? '일상 대화' : m.detected_crop === '기타' ? '농작업' : m.detected_crop}
+        </span>
+      )}
       <time>{time(entry.time)}</time>{entry.key === 'starter' && <span className="sampleMark">예시</span>}
     </div>
     <p className="source" lang={m.source_lang}>{m.source_text}</p>

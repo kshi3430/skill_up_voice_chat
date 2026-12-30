@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowUp, CheckCheck, CirclePlay, Languages, MessageCircle, NotebookText, RefreshCw, RotateCcw, Settings, ShieldAlert, UsersRound, Volume2, VolumeX, X } from 'lucide-react'
-import { needsCheck, type Crop, type Health, type Message, type Speaker } from './contracts'
-import { CropSelect, Modal, Station } from './Controls'
+import { needsCheck, type Health, type Message, type Speaker } from './contracts'
+import { Modal, Station } from './Controls'
 import { Conversation, Safety } from './Conversation'
 import { Notes, Request } from './Records'
 import { empty, eraseAudio, forget, load, save, saveNote, stampEntry, storeAudio, type State } from './storage'
@@ -31,8 +31,8 @@ export default function App() {
   const results = useRef<HTMLDivElement>(null)
   const player = usePlayer(warn)
   const demoMode = isDemo()
-  const { crop, messages, notes, turns, autoplay } = state
-  const entries = messages.filter(m => m.crop === crop)
+  const { messages, notes, turns, autoplay } = state
+  const entries = messages
   const currentJob = turns.at(-1)?.value
   const isJob = page === 'job'
   const complete = !!currentJob?.is_completed
@@ -86,11 +86,8 @@ export default function App() {
     window.scrollTo(0, 0)
   }
   function patch(update: Partial<State>) { set(s => ({ ...s, ...update })) }
-  function returnToTalk(noteCrop?: Crop) {
-    if (noteCrop) {
-      patch({ crop: noteCrop })
-      setSpeaker('farmer')
-    }
+  function returnToTalk() {
+    setSpeaker('farmer')
     navigate('talk')
   }
   async function run(label: string, task: () => Promise<void>) {
@@ -102,23 +99,25 @@ export default function App() {
     finally { setBusy('') }
   }
   function deliver(value: Message) {
-    const entry = { ...stampEntry(), crop, value }
+    const detected = value.detected_crop
+    const entryCrop = detected && detected !== '일상' ? detected : '기타'
+    const entry = { ...stampEntry(), crop: entryCrop, value }
     patch({ messages: [...messages, entry] })
     hold(null)
     received(entry.key, value.audio_base64)
     showResults()
   }
-  function talk(who: Speaker, risk = false, audio?: Blob, textInput?: string) {
+  function talk(who: Speaker, risk = false, audio?: Blob, textInput?: string, daily = false) {
     setSpeaker(who)
     void run('통역하는 중', async () => {
-      const value = await translate(crop, who, entries.map(e => e.value), audio, risk, textInput)
+      const value = await translate(who, entries.map(e => e.value), audio, risk, textInput, daily)
       if (needsCheck(value)) hold(value)
       else deliver(value)
     })
   }
   function finish() {
     void run('노트 정리 중', async () => {
-      const value = await summarize(crop, entries.map(e => e.value))
+      const value = await summarize(entries.map(e => e.value))
       const item = { ...stampEntry(), value, feedback: null }
       let next: State
       try { next = await saveNote(state, item) }
@@ -154,7 +153,7 @@ export default function App() {
       patch({ turns: [] })
       forget(turns).catch(audioError)
     } else {
-      patch({ messages: messages.filter(m => m.crop !== crop) })
+      patch({ messages: [] })
       forget(entries).catch(audioError)
     }
     setPopup(null)
@@ -176,9 +175,7 @@ export default function App() {
       <div className="toolbar row spread">
         <div className="row">
           <h1>{page === 'talk' ? '현장 통역' : isJob ? '일손 접수' : '오늘의 작업노트'}</h1>
-          {page === 'talk' && <CropSelect crop={crop} disabled={locked} setCrop={value => {
-            player.stop(); warn(''); setSpeaker('farmer'); patch({ crop: value })
-          }}/>}
+          {page === 'talk' && <span className="autoChip">AI 자동 판별</span>}
           {isJob && !!turns.length && <button className="quiet" disabled={locked} onClick={() => open('reset')}><RotateCcw size={18}/>새 요청</button>}
         </div>
         {page !== 'notes' && <button className="autoplay" role="switch" aria-checked={autoplay}
@@ -206,6 +203,7 @@ export default function App() {
                 <button disabled={locked} onClick={() => requestWorkers()}><MessageCircle size={18}/>{turns.length ? '시간·숙련도 답하기' : '사과밭 3명 요청하기'}</button> :
                 <>
                   <button disabled={locked} onClick={() => talk('farmer')}><MessageCircle size={18}/>농가 지시</button>
+                  <button disabled={locked} onClick={() => talk('farmer', false, undefined, undefined, true)}><MessageCircle size={18}/>일상 대화</button>
                   <button disabled={locked} onClick={() => talk('worker')}><CheckCheck size={18}/>근로자 답변</button>
                   <button disabled={locked} onClick={() => talk('farmer', true)}><ShieldAlert size={18}/>안전 확인</button>
                 </>}
@@ -233,8 +231,8 @@ export default function App() {
       <p>작목별 대화, 작업노트, 일손 요청과 합성 음성이 현재 브라우저에 저장돼요. 녹음 원본은 저장하지 않아요.</p>
       <button className="outline wide" onClick={() => open('erase')}>저장된 기록 모두 지우기</button>
     </Modal>}
-    {popup && popup !== 'settings' && <Modal title={popup === 'clear' ? crop + ' 대화를 비울까요?' : popup === 'reset' ? '일손을 새로 요청할까요?' : '기록을 모두 지울까요?'} close={() => setPopup(null)}>
-      <p>{popup === 'clear' ? '작업노트로 만들지 않은 현재 작목의 대화가 삭제돼요.' : popup === 'reset' ? '지금까지 입력한 조건과 추천 목록이 삭제돼요.' : '현재 모드의 대화, 노트, 일손 요청과 합성 음성이 이 기기에서 삭제돼요.'}</p>
+    {popup && popup !== 'settings' && <Modal title={popup === 'clear' ? '현재 대화를 비울까요?' : popup === 'reset' ? '일손을 새로 요청할까요?' : '기록을 모두 지울까요?'} close={() => setPopup(null)}>
+      <p>{popup === 'clear' ? '작업노트로 만들지 않은 현재 대화 기록이 삭제돼요.' : popup === 'reset' ? '지금까지 입력한 조건과 추천 목록이 삭제돼요.' : '현재 모드의 대화, 노트, 일손 요청과 합성 음성이 이 기기에서 삭제돼요.'}</p>
       <div className="row actions"><button className="outline" onClick={() => setPopup(null)}>취소</button><button className="primary" onClick={clearRecords}>지우기</button></div>
     </Modal>}
   </>

@@ -1,13 +1,13 @@
 import { useState } from 'react'
 import { Check, CircleCheck, Clock3, ClipboardList, CornerUpLeft, MapPin, NotebookPen, RotateCcw, TriangleAlert, UsersRound, Wrench } from 'lucide-react'
-import { fields, keys, type Crop } from './contracts'
+import { fields, keys } from './contracts'
 import { time } from './Conversation'
 import { Listen } from './Controls'
 import type { Saved, Turn } from './storage'
 import type { Player } from './voice'
 
 export function Notes({ notes, player, feedback, back }: {
-  notes: Saved[], player: Player, feedback: (key: string, choice: Saved['feedback']) => void, back: (crop?: Crop) => void,
+  notes: Saved[], player: Player, feedback: (key: string, choice: Saved['feedback']) => void, back: () => void,
 }) {
   const [selected, setSelected] = useState(notes[0]?.key)
   const item = notes.find(n => n.key === selected)
@@ -38,7 +38,7 @@ export function Notes({ notes, player, feedback, back }: {
         <button className="primary" aria-pressed={item.feedback === 'yes'} onClick={() => feedback(item.key, 'yes')}><Check/><span>이해했어요<small lang="vi">Tôi đã hiểu</small></span></button>
       </div>
       <p className="local" role="status">{item.feedback === 'repeat' ? '다시 설명 요청을 이 기기에 기록했어요.' : item.feedback === 'yes' ? '이해 확인을 이 기기에 기록했어요.' : '응답은 이 기기에만 저장돼요.'}</p>
-      {item.feedback === 'repeat' && <button className="outline wide" onClick={() => back(n.crop)}><CornerUpLeft size={19}/>통역으로 돌아가 설명하기</button>}
+      {item.feedback === 'repeat' && <button className="outline wide" onClick={() => back()}><CornerUpLeft size={19}/>통역으로 돌아가 설명하기</button>}
     </article>
   </div>
 }

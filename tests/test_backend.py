@@ -137,12 +137,20 @@ def test_rag_hybrid_search() -> None:
     assert "15분" in safe_hits[0].item["guideline_ko"]
     assert "농촌진흥청" in safe_hits[0].item["source"]
 
-    # 4. STT initial_prompt 동적 생성 (ko / vi 분기)
+    # 4. STT initial_prompt 동적 생성 (auto / ko / vi 분기)
+    prompt_auto = knowledge_base.build_stt_initial_prompt(crop="auto", speaker="farmer")
     prompt_ko = knowledge_base.build_stt_initial_prompt(crop="마늘", speaker="farmer")
     prompt_vi = knowledge_base.build_stt_initial_prompt(crop="사과", speaker="worker")
+    assert "사과·마늘·자두·복숭아" in prompt_auto and "식사하셨어요" in prompt_auto
     assert "마늘" in prompt_ko and "단디" in prompt_ko
     assert "tỉa quả" in prompt_vi
-    print("[PASS] 1. RAG 하이브리드 검색 (사투리·전문용어·다의어 4종·안전 매뉴얼 출처·STT 힌트)")
+
+    # 5. 대화 기반 작목 자동 추론 검증
+    assert knowledge_base.infer_crop_from_text("마늘쫑 뽑고 북주기 단디 하소") == "마늘"
+    assert knowledge_base.infer_crop_from_text("중심과 하나만 냉기소") == "사과"
+    assert knowledge_base.infer_crop_from_text("자두 껍질의 과분 닦지 마세요") == "자두"
+    assert knowledge_base.infer_crop_from_text("식사하셨어요? 오늘 날씨 좋네요") is None
+    print("[PASS] 1. RAG 하이브리드 검색 (사투리·전문용어·다의어 4종·안전 매뉴얼 출처·자동 작목 추론·STT 힌트)")
 
 
 def test_guardrail_rules() -> None:
@@ -350,11 +358,12 @@ async def test_audio_and_api_integration() -> None:
             assert r_tr.status_code == 200, r_tr.text
             tr_body = r_tr.json()
             expected_keys = {
-                "message_id", "speaker", "source_lang", "target_lang", "source_text",
+                "message_id", "speaker", "source_lang", "target_lang", "detected_crop", "source_text",
                 "normalized_ko", "translated_text", "korean_summary", "action_guide",
                 "terms_explained", "safety_alert", "audio_base64",
             }
             assert set(tr_body.keys()) == expected_keys
+            assert tr_body["detected_crop"] == "사과"
             assert tr_body["safety_alert"]["is_risk"] is True
             assert tr_body["safety_alert"]["require_confirm"] is True
             assert tr_body["audio_base64"].startswith("data:audio/wav;base64,")
@@ -495,6 +504,64 @@ async def test_audio_and_api_integration() -> None:
                 assert len(z2_body["tasks"]) >= 1
                 assert z2_body["tasks"][0]["text_ko"].strip() and z2_body["tasks"][0]["text_vi"].strip()
                 assert z2_body["done_criteria_ko"].strip() and z2_body["done_criteria_vi"].strip()
+
+            # 8-3. crop 파라미터 없이 일상대화 & 마늘 자동 판별 & work-note 자동 작목 확정 검증
+            async def auto_crop_llm(messages, temperature=0.1):
+                sys_msg = messages[0]["content"]
+                usr_msg = messages[1]["content"]
+                if "오늘의 작업노트" in sys_msg:
+                    return {
+                        "crop": "마늘",
+                        "title_ko": "마늘종 뽑기 및 북주기",
+                        "title_vi": "Rút ngồng tỏi và vun đất",
+                        "tasks": [{"step": 1, "text_ko": "마늘종 뽑기", "text_vi": "Rút ngồng tỏi"}],
+                        "done_criteria_ko": "마늘밭 전체 완료",
+                        "done_criteria_vi": "Hoàn thành toàn bộ ruộng tỏi",
+                    }
+                if "식사" in usr_msg:
+                    return {
+                        "detected_crop": "일상",
+                        "normalized_ko": "식사하셨어요? 물 좀 마시고 쉬었다 합시다.",
+                        "translated_text": "Bạn ăn cơm chưa? Uống chút nước rồi nghỉ một chút nhé.",
+                        "korean_summary": "식사 안부 및 휴식 제안",
+                        "action_guide": [],
+                        "terms_explained": [],
+                        "safety_alert": {"is_risk": False, "category": "none"},
+                    }
+                return {
+                    "detected_crop": "마늘",
+                    "normalized_ko": "마늘종을 뽑고 흙을 꼼꼼히 덮어 주세요.",
+                    "translated_text": "Hãy rút ngồng tỏi và vun đất phủ gốc cẩn thận.",
+                    "korean_summary": "마늘종 뽑기 및 북주기",
+                    "action_guide": ["마늘종 뽑기", "북주기"],
+                    "terms_explained": [{"term": "북주기", "meaning": "작물 밑동에 흙 덮어 주기"}],
+                    "safety_alert": {"is_risk": False, "category": "none"},
+                }
+
+            with patch.object(llm_service, "chat_json", side_effect=auto_crop_llm):
+                r_daily = await client.post(
+                    "/api/translate-voice",
+                    data={"speaker": "farmer", "text_override": "식사하셨어요? 물 좀 마시고 쉬었다 합시다."},
+                )
+                assert r_daily.status_code == 200
+                daily_body = r_daily.json()
+                assert daily_body["detected_crop"] == "일상"
+                assert daily_body["action_guide"] == []
+                assert daily_body["safety_alert"]["is_risk"] is False
+
+                r_garlic = await client.post(
+                    "/api/translate-voice",
+                    data={"speaker": "farmer", "text_override": "마늘쫑 뽑고 북주기 단디 하소."},
+                )
+                assert r_garlic.status_code == 200
+                assert r_garlic.json()["detected_crop"] == "마늘"
+
+                r_auto_note = await client.post(
+                    "/api/work-note",
+                    json={"crop": "auto", "messages": [{"speaker": "farmer", "source_text": "마늘쫑 뽑고 북주기 단디 하소", "translated_text": "Hãy rút ngồng tỏi."}]},
+                )
+                assert r_auto_note.status_code == 200
+                assert r_auto_note.json()["crop"] == "마늘"
 
     # 9. CUDA DLL 추론 오류 -> CPU int8 자동 폴백 확인
     if is_real_speech:

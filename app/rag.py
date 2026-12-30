@@ -166,21 +166,64 @@ class DomainKnowledgeBase:
             data = json.load(f)
         return data if isinstance(data, list) else []
 
+    def infer_crop_from_text(self, text: str, context: str = "") -> str | None:
+        """발화 텍스트(우선)와 직전 대화 맥락에서 의성 4대 작목을 자동 추론한다 (없으면 None)."""
+        direct_keywords: dict[str, tuple[str, ...]] = {
+            "사과": ("사과", "중심과", "중심가", "반사필름", "사과봉지", "봉지씌우", "부사", "홍로", "quả táo", "táo"),
+            "마늘": ("마늘", "마늘종", "마늘쫑", "쫑뽑기", "종뽑기", "북주기", "멀칭", "ngồng tỏi", "tỏi"),
+            "자두": ("자두", "과분", "후무사", "대석", "mận"),
+            "복숭아": ("복숭아", "복숭아봉지", "황도", "백도", "천도", "quả đào", "đào"),
+        }
+
+        def _scan(target: str) -> str | None:
+            norm = _normalize_text(target)
+            compact = _compact_text(target)
+            if not compact:
+                return None
+
+            scores: dict[str, int] = {"사과": 0, "마늘": 0, "자두": 0, "복숭아": 0}
+            for crop_name, kws in direct_keywords.items():
+                for kw in kws:
+                    if _alias_matches(norm, compact, kw):
+                        # 작목명 자체나 전용 단어는 높은 가중치
+                        scores[crop_name] += 3 if kw == crop_name else 2
+
+            # 사전 항목 중 단일 작목 전용 용어가 매칭된 경우 보강
+            for item in self.agri_terms:
+                item_crops = [str(c).strip() for c in item.get("crops", []) if str(c).strip() in scores]
+                if len(item_crops) != 1:
+                    continue
+                candidates = [str(item.get("term", ""))] + [str(a) for a in item.get("aliases", [])]
+                if any(_alias_matches(norm, compact, c) for c in candidates):
+                    scores[item_crops[0]] += 2
+
+            best_crop, best_score = max(scores.items(), key=lambda pair: pair[1])
+            return best_crop if best_score > 0 else None
+
+        found = _scan(text)
+        if found:
+            return found
+        return _scan(context) if context else None
+
     def search_agri_terms(
         self,
         query: str,
-        crop: str = "기타",
+        crop: str = "auto",
         top_k: int = 6,
         min_score: float = 0.8,
     ) -> list[AgriTermHit]:
-        """aliases 직접 매칭 부스트 + 음절 2·3-gram BM25 + 작목 가중치 하이브리드 검색."""
+        """aliases 직접 매칭 부스트 + 음절 2·3-gram BM25 + 자동 추론 작목 가중치 하이브리드 검색."""
         query_norm = _normalize_text(query)
         query_compact = _compact_text(query)
         if not query_compact:
             return []
 
         bm25_scores = self._agri_bm25.score_all(query_norm)
-        crop_norm = (crop or "기타").strip()
+        raw_crop = (crop or "auto").strip()
+        if raw_crop in ("", "auto", "기타", "일상"):
+            crop_norm = self.infer_crop_from_text(query) or ""
+        else:
+            crop_norm = raw_crop
         hits: list[AgriTermHit] = []
 
         for idx, item in enumerate(self.agri_terms):
@@ -197,14 +240,14 @@ class DomainKnowledgeBase:
                     score += bonus
                     break
 
-            # 2차: 작목 적합도 가중치
-            item_crops = [str(c).strip() for c in item.get("crops", [])]
-            if crop_norm in item_crops:
-                score += 1.5
-            elif item_crops and "기타" not in item_crops and crop_norm != "기타":
-                # 다른 특정 작목 전용 용어 감쇠 (단, alias가 직접 매칭된 경우는 유지)
-                if not matched_alias:
-                    score *= 0.6
+            # 2차: 작목이 지정 또는 자동 추론된 경우에만 작목 적합도 가중치 적용
+            if crop_norm:
+                item_crops = [str(c).strip() for c in item.get("crops", [])]
+                if crop_norm in item_crops:
+                    score += 1.5
+                elif item_crops and "기타" not in item_crops:
+                    if not matched_alias:
+                        score *= 0.6
 
             if score > min_score:
                 hits.append(AgriTermHit(item=item, score=round(score, 3), matched_alias=matched_alias))
@@ -237,16 +280,18 @@ class DomainKnowledgeBase:
         hits.sort(key=lambda h: h.score, reverse=True)
         return hits[:top_k]
 
-    def build_stt_initial_prompt(self, crop: str = "사과", speaker: str = "farmer") -> str:
-        """faster-whisper 호출 시 작목 핵심 용어와 경북 사투리를 initial_prompt로 동적 주입."""
+    def build_stt_initial_prompt(self, crop: str = "auto", speaker: str = "farmer") -> str:
+        """faster-whisper 호출 시 의성 작목 용어·경북 사투리·일상 표현을 initial_prompt로 동적 주입."""
         if speaker == "worker":
             return (
-                "Hội thoại làm nông nghiệp tại Uiseong, Hàn Quốc: "
+                "Hội thoại hằng ngày và làm nông tại Uiseong, Hàn Quốc: "
+                "ăn cơm chưa, nghỉ một chút, uống nước, đi vệ sinh, hôm nay mệt không, "
                 "tỉa quả, bọc túi, rút ngồng tỏi, làm cỏ, đào rãnh, phun thuốc trừ sâu, "
-                "pha loãng 500 lần, thùng nhựa thu hoạch, kéo tỉa quả, đeo khẩu trang bảo hộ."
+                "pha loãng 500 lần, thùng nhựa thu hoạch, kéo tỉa quả."
             )
 
-        crop_norm = (crop or "사과").strip()
+        raw_crop = (crop or "auto").strip()
+        is_auto = raw_crop in ("", "auto", "기타", "일상")
         crop_terms: list[str] = []
         dialect_terms: list[str] = []
 
@@ -254,16 +299,18 @@ class DomainKnowledgeBase:
             cat = item.get("category")
             term = str(item.get("term", "")).strip()
             item_crops = [str(c).strip() for c in item.get("crops", [])]
-            if cat in ("agri_term", "ambiguous_verb") and (crop_norm in item_crops or crop_norm == "기타"):
+            if cat in ("agri_term", "ambiguous_verb") and (is_auto or raw_crop in item_crops):
                 crop_terms.append(term)
             elif cat == "dialect":
                 dialect_terms.append(term)
 
-        crop_terms = list(dict.fromkeys(crop_terms))[:14]
+        crop_terms = list(dict.fromkeys(crop_terms))[:16]
         dialect_terms = list(dict.fromkeys(dialect_terms))[:12]
 
+        scope_label = "사과·마늘·자두·복숭아 농작업 및 일상 대화" if is_auto else f"{raw_crop} 농작업 및 일상 대화"
         return (
-            f"경북 의성 {crop_norm} 농작업 현장 대화입니다. "
+            f"경북 의성 {scope_label} 현장입니다. "
+            f"일상 표현: 안녕하세요, 식사하셨어요, 물 마시고 쉬세요, 고생했어요, 화장실, 점심시간. "
             f"주요 농업 용어: {', '.join(crop_terms)}. "
             f"경북 사투리: {', '.join(dialect_terms)}. "
             "농약 희석 배율, 500배, 1000배, 15분, 20리터, 예초기, 사다리, 폭염."

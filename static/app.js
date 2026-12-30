@@ -151,8 +151,9 @@
     const card = makeEl("div", "card");
 
     const meta = makeEl("div", "card-meta");
+    const topicLabel = data.detected_crop === "일상" ? "일상 대화" : data.detected_crop ? `자동 판별: ${data.detected_crop}` : "";
     meta.append(
-      makeEl("span", "", `${data.speaker === "farmer" ? "농가(KO)" : "근로자(VI)"} → ${data.target_lang.toUpperCase()}`),
+      makeEl("span", "", `${data.speaker === "farmer" ? "농가(KO)" : "근로자(VI)"} → ${data.target_lang.toUpperCase()}${topicLabel ? " · " + topicLabel : ""}`),
       makeEl("span", "", data.message_id)
     );
     card.append(meta);

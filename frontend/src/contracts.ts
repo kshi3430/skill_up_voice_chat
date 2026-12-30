@@ -1,9 +1,12 @@
 import { z } from 'zod'
 
 export const crops = ['사과', '마늘', '복숭아', '자두', '기타'] as const
+export const detectedCrops = ['사과', '마늘', '복숭아', '자두', '기타', '일상'] as const
 export const cropSchema = z.enum(crops)
+export const detectedCropSchema = z.enum(detectedCrops)
 export const speakerSchema = z.enum(['farmer', 'worker'])
 export type Crop = z.infer<typeof cropSchema>
+export type DetectedCrop = z.infer<typeof detectedCropSchema>
 export type Speaker = z.infer<typeof speakerSchema>
 const text = z.string().trim().min(1)
 const strings = z.array(z.string())
@@ -16,6 +19,7 @@ export const healthSchema = z.object({
 export const messageSchema = z.object({
   message_id: text, speaker: speakerSchema,
   source_lang: z.enum(['ko', 'vi']), target_lang: z.enum(['ko', 'vi']),
+  detected_crop: detectedCropSchema.optional(),
   source_text: text, translated_text: text, korean_summary: z.string(),
   action_guide: strings, terms_explained: z.array(z.object({ term: text, meaning: text })),
   safety_alert: z.object({

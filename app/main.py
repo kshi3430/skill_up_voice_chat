@@ -30,6 +30,7 @@ from app.rag import knowledge_base
 from app.schemas import (
     REQUIRED_JOB_SLOTS,
     VALID_CROPS,
+    VALID_DETECTED_CROPS,
     HealthModels,
     HealthResponse,
     JobRequestResponse,
@@ -179,6 +180,15 @@ async def unhandled_exception_handler(_request: Request, exc: Exception) -> JSON
 def _normalize_crop(crop: str) -> str:
     cleaned = (crop or "").strip()
     return cleaned if cleaned in VALID_CROPS else "기타"
+
+
+def _normalize_detected_crop(raw_value: str, fallback: str | None, has_agri_hits: bool) -> str:
+    cleaned = (raw_value or "").strip()
+    if cleaned in VALID_DETECTED_CROPS:
+        return cleaned
+    if fallback and fallback in VALID_CROPS:
+        return fallback
+    return "기타" if has_agri_hits else "일상"
 
 
 def _normalize_speaker(speaker: str) -> str:
@@ -334,18 +344,19 @@ async def health() -> HealthResponse:
 @app.post("/api/translate-voice", response_model=TranslateVoiceResponse)
 async def translate_voice(
     speaker: str = Form("farmer"),
-    crop: str = Form("사과"),
+    crop: str = Form("auto"),
     context: str = Form(""),
     audio: UploadFile | None = File(None),
     text_override: str | None = Form(None),
 ) -> TranslateVoiceResponse:
     spk = _normalize_speaker(speaker)
-    crop_norm = _normalize_crop(crop)
+    requested_crop = (crop or "auto").strip()
+    explicit_crop = requested_crop if requested_crop in VALID_CROPS and requested_crop != "기타" else None
+
+    # 1단: 수동 선택 없이도 4대 작목·사투리·일상 표현이 담긴 동적 initial_prompt 주입 후 STT 수행
+    stt_prompt = knowledge_base.build_stt_initial_prompt(crop=explicit_crop or "auto", speaker=spk)
     source_lang = "ko" if spk == "farmer" else "vi"
     target_lang = "vi" if spk == "farmer" else "ko"
-
-    # 1단: 작목·사투리 동적 initial_prompt 주입 후 STT 수행
-    stt_prompt = knowledge_base.build_stt_initial_prompt(crop=crop_norm, speaker=spk)
     source_text = await _resolve_input_text(
         audio=audio,
         text_override=text_override,
@@ -353,8 +364,9 @@ async def translate_voice(
         initial_prompt=stt_prompt,
     )
 
-    # 2단: CPU 인메모리 하이브리드 도메인 지식 검색 + 안전 매뉴얼 검색
-    agri_hits = knowledge_base.search_agri_terms(query=source_text, crop=crop_norm, top_k=6)
+    # 2단: 발화 + 직전 맥락에서 작목 자동 추론 → CPU 인메모리 하이브리드 검색
+    inferred_crop = explicit_crop or knowledge_base.infer_crop_from_text(source_text, context)
+    agri_hits = knowledge_base.search_agri_terms(query=source_text, crop=inferred_crop or "auto", top_k=6)
     input_scan = scan_risk_inputs(source_text)
     safety_hits = knowledge_base.search_safety_manuals(
         query=source_text,
@@ -362,11 +374,11 @@ async def translate_voice(
         top_k=2,
     )
 
-    # 3단: normalized_ko 선 복원 → 베트남어/한국어 행동지시 생성
+    # 3단: 작목/일상대화 자동 판별 → normalized_ko 선 복원 → 베트남어/한국어 생성
     messages = build_translate_messages(
         source_text=source_text,
         speaker=spk,
-        crop=crop_norm,
+        crop=inferred_crop,
         context=context,
         agri_hits=agri_hits,
         safety_hits=safety_hits,
@@ -378,6 +390,15 @@ async def translate_voice(
     except LLMServiceError as exc:
         raise APIError(status_code=503, error_code="INTERNAL_ERROR", message=str(exc)) from exc
 
+    detected_crop = _normalize_detected_crop(
+        str(llm_out.get("detected_crop") or ""),
+        fallback=inferred_crop,
+        has_agri_hits=any(h.item.get("category") in ("agri_term", "ambiguous_verb") for h in agri_hits),
+    )
+    # 발화 자체에 명확한 작목/농작업 용어가 있으면 일상으로 오분류되지 않게 보강
+    if detected_crop == "일상" and inferred_crop and knowledge_base.infer_crop_from_text(source_text):
+        detected_crop = inferred_crop
+
     normalized_ko = str(llm_out.get("normalized_ko") or source_text).strip()
     translated_text = str(llm_out.get("translated_text") or normalized_ko).strip()
     korean_summary = str(llm_out.get("korean_summary") or normalized_ko).strip()
@@ -386,6 +407,7 @@ async def translate_voice(
     action_guide = [str(a).strip() for a in raw_actions if str(a).strip()] if isinstance(raw_actions, list) else []
 
     # Zod min(1) 계약 방어: term/meaning 둘 다 비어 있지 않도록 정제·보충
+    # 일상대화로 판별된 경우 농작업 용어를 억지로 자동 주입하지 않음
     agri_meaning_map = {str(h.item["term"]).strip(): str(h.item["meaning_ko"]).strip() for h in agri_hits}
     raw_terms = llm_out.get("terms_explained")
     terms_explained: list[TermExplanation] = []
@@ -402,7 +424,7 @@ async def translate_voice(
             if not meaning:
                 continue
             terms_explained.append(TermExplanation(term=term, meaning=meaning))
-    if not terms_explained and agri_hits:
+    if not terms_explained and agri_hits and detected_crop != "일상":
         for h in agri_hits[:3]:
             term = str(h.item.get("term") or "").strip()
             meaning = str(h.item.get("meaning_ko") or "").strip()
@@ -426,6 +448,7 @@ async def translate_voice(
         speaker=spk,  # type: ignore[arg-type]
         source_lang=source_lang,  # type: ignore[arg-type]
         target_lang=target_lang,  # type: ignore[arg-type]
+        detected_crop=detected_crop,
         source_text=source_text,
         normalized_ko=normalized_ko,
         translated_text=translated_text,
@@ -439,9 +462,15 @@ async def translate_voice(
 
 @app.post("/api/work-note", response_model=WorkNoteResponse)
 async def create_work_note(req: WorkNoteRequest) -> WorkNoteResponse:
-    crop_norm = _normalize_crop(req.crop)
     msg_dicts = [m.model_dump() for m in req.messages if m.source_text.strip() or m.translated_text.strip()]
-    messages = build_work_note_messages(crop=crop_norm, messages=msg_dicts)
+    joined_msgs = " ".join(f"{m['source_text']} {m['translated_text']}" for m in msg_dicts)
+    requested_crop = (req.crop or "auto").strip()
+    hint_crop = (
+        requested_crop
+        if requested_crop in VALID_CROPS and requested_crop != "기타"
+        else (knowledge_base.infer_crop_from_text(joined_msgs) or "auto")
+    )
+    messages = build_work_note_messages(crop=hint_crop, messages=msg_dicts)
 
     try:
         llm_out = await llm_service.chat_json(messages=messages, temperature=0.1)
@@ -449,6 +478,14 @@ async def create_work_note(req: WorkNoteRequest) -> WorkNoteResponse:
         raise APIError(status_code=504, error_code="LLM_TIMEOUT", message=str(exc)) from exc
     except LLMServiceError as exc:
         raise APIError(status_code=503, error_code="INTERNAL_ERROR", message=str(exc)) from exc
+
+    llm_crop = str(llm_out.get("crop") or "").strip()
+    if llm_crop in VALID_CROPS:
+        crop_norm = llm_crop
+    elif hint_crop in VALID_CROPS:
+        crop_norm = hint_crop
+    else:
+        crop_norm = "기타"
 
     # Zod min(1) 계약 방어: text_ko와 text_vi가 모두 비어 있지 않도록 보완하고 최소 1개 보장
     tasks: list[WorkNoteTask] = []

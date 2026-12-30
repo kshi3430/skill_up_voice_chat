@@ -32,6 +32,7 @@
         <label class="field">
           <span>작목</span>
           <select id="cropSelect">
+            <option value="auto" selected>자동 판별 (일상·작목)</option>
             <option value="사과">사과</option>
             <option value="마늘">마늘</option>
             <option value="자두">자두</option>
@@ -58,9 +59,10 @@
 
       <div class="override-box">
         <div class="preset-chips">
-          <button type="button" class="chip" data-crop="사과" data-speaker="farmer" data-text="이 줄은 적과할 때 중심과 하나만 냉기소 단디 따주세요. 농약은 오백배로 타서 치고요.">사과 적과+오백배 농약</button>
-          <button type="button" class="chip" data-crop="마늘" data-speaker="farmer" data-text="마늘쫑 뽑기하고 골 타다 밭 좀 매고 콘티상자에 치우소.">마늘 다의어+사투리</button>
-          <button type="button" class="chip" data-crop="사과" data-speaker="worker" data-text="Thuốc trừ sâu dính vào tay tôi rồi, phải làm sao ạ?">베트남어 농약 접촉</button>
+          <button type="button" class="chip" data-crop="auto" data-speaker="farmer" data-text="오늘 많이 덥지요? 물 좀 마시고 10분 쉬었다 합시다.">일상 대화 (자동 판별)</button>
+          <button type="button" class="chip" data-crop="auto" data-speaker="farmer" data-text="이 줄은 적과할 때 중심과 하나만 냉기소 단디 따주세요. 농약은 오백배로 타서 치고요.">사과 적과+오백배 농약</button>
+          <button type="button" class="chip" data-crop="auto" data-speaker="farmer" data-text="마늘쫑 뽑기하고 골 타다 밭 좀 매고 콘티상자에 치우소.">마늘 다의어+사투리</button>
+          <button type="button" class="chip" data-crop="auto" data-speaker="worker" data-text="Thuốc trừ sâu dính vào tay tôi rồi, phải làm sao ạ?">베트남어 농약 접촉</button>
         </div>
         <div class="text-send-row">
           <input id="translateTextInput" type="text" placeholder="text_override: 마이크 없이 테스트할 문장 입력" />

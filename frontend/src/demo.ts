@@ -1,5 +1,5 @@
 import speech from './examples.json'
-import { messageSchema, noteSchema, jobSchema, type Crop, type Speaker, type Message, type Slots } from './contracts'
+import { messageSchema, noteSchema, jobSchema, type Crop, type DetectedCrop, type Speaker, type Message, type Slots } from './contracts'
 
 type Clip = keyof typeof speech
 const delay = () => new Promise(resolve => setTimeout(resolve, 500))
@@ -32,6 +32,12 @@ const samples = {
     source_text: '수확한 건 바구니에 담아서 그늘로 옮겨 주세요.',
     korean_summary: '수확물을 바구니에 담아 그늘로 옮기기', action_guide: ['수확물을 바구니에 담기', '바구니를 그늘로 옮기기'],
   },
+  daily: {
+    source_text: '오늘 많이 덥지요? 물 좀 마시고 10분 쉬었다가 합시다.',
+    korean_summary: '안부 인사 및 물 마시며 휴식 안내',
+    action_guide: [],
+    terms_explained: [],
+  },
   worker: { source_text: 'Dùng kéo cắt hay dùng tay hái ạ?', korean_summary: speech.worker },
   basket: { source_text: 'Tôi nên đặt giỏ ở đâu ạ?', korean_summary: speech.basket },
   risk: {
@@ -41,12 +47,28 @@ const samples = {
   },
 }
 
-function build(clip: keyof typeof samples, speaker: Speaker, audio = '') {
+function detectDemoCrop(text: string): DetectedCrop {
+  const lowered = text.toLowerCase()
+  if (/(사과|중심과|적과|반사필름|táo)/.test(lowered)) return '사과'
+  if (/(마늘|마늘종|마늘쫑|북주기|멀칭|tỏi)/.test(lowered)) return '마늘'
+  if (/(자두|과분|mận)/.test(lowered)) return '자두'
+  if (/(복숭아|đào)/.test(lowered)) return '복숭아'
+  if (/(바구니|콘티|수확|농약|희석|살포|골|밭|매다|매고|가위|순치기|도장지)/.test(lowered)) return '기타'
+  return '일상'
+}
+
+function build(clip: keyof typeof samples, speaker: Speaker, audio = '', detectedOverride?: DetectedCrop) {
   const farmer = speaker === 'farmer'
+  const sample = samples[clip]
+  const translated = clip === 'daily'
+    ? 'Hôm nay trời nóng lắm phải không? Uống chút nước rồi nghỉ 10 phút nhé.'
+    : speech[clip as Clip]
+  const detected_crop = detectedOverride ?? (clip === 'daily' ? '일상' : clip === 'thin' || clip === 'tools' || clip === 'worker' ? '사과' : '기타')
   return messageSchema.parse({
     message_id: 'msg_' + clip + '_' + Date.now(), speaker,
     source_lang: farmer ? 'ko' : 'vi', target_lang: farmer ? 'vi' : 'ko',
-    action_guide: [], terms_explained: [], ...samples[clip], translated_text: speech[clip],
+    detected_crop,
+    action_guide: [], terms_explained: [], ...sample, translated_text: translated,
     safety_alert: clip === 'risk' ? {
       is_risk: true, category: 'pesticide', detected_values: ['농약', '500배'],
       warning_ko: '농약 희석 배율이 감지됐어요. 원문과 통역문의 숫자를 함께 확인하세요.',
@@ -59,16 +81,19 @@ function build(clip: keyof typeof samples, speaker: Speaker, audio = '') {
   })
 }
 
-export const starter = () => build('thin', 'farmer')
-export async function translateExample(crop: Crop, speaker: Speaker, risk: boolean, previous: Message[]) {
+export const starter = () => build('thin', 'farmer', '', '사과')
+export async function translateExample(speaker: Speaker, risk: boolean, previous: Message[], daily = false) {
   await delay()
-  const clip = risk ? 'risk' : speaker === 'worker' ? (crop === '사과' ? 'worker' : 'basket')
-    : crop !== '사과' ? 'other' : previous.at(-1)?.speaker === 'worker' ? 'tools' : 'thin'
-  return build(clip, speaker, await wav(clip))
+  if (daily) return build('daily', 'farmer', '', '일상')
+  const clip = risk ? 'risk' : speaker === 'worker' ? 'worker'
+    : previous.at(-1)?.speaker === 'worker' ? 'tools' : 'thin'
+  return build(clip, speaker, await wav(clip as Clip))
 }
 
-export async function noteExample(crop: Crop, messages: Message[]) {
+export async function noteExample(messages: Message[]) {
   await delay()
+  const detected = [...messages].reverse().find(m => m.detected_crop && m.detected_crop !== '일상')?.detected_crop
+  const crop: Crop = detected && detected !== '일상' ? detected : '기타'
   const has = (clip: Clip) => messages.some(m => m.translated_text === speech[clip])
   const fruit = has('thin') || has('tools')
   const basket = has('other')
@@ -96,23 +121,26 @@ export async function noteExample(crop: Crop, messages: Message[]) {
   })
 }
 
-export async function translateTextExample(crop: Crop, speaker: Speaker, textInput: string) {
+export async function translateTextExample(speaker: Speaker, textInput: string) {
   await delay()
   const farmer = speaker === 'farmer'
   const lowered = textInput.toLowerCase()
+  const detected_crop = detectDemoCrop(textInput)
   const isRisk = /(농약|살충제|제초제|희석|살포|예초기|사다리|폭염|어지러|구토|손에 묻|thuốc|pha loãng|dính vào tay|chóng mặt|\d+\s*(?:배|ml|l|g|kg|분|도|%))/.test(lowered)
   const detected = isRisk ? [textInput.match(/\d+\s*(?:배|ml|mL|L|g|kg|분|시간|도|%)/)?.[0] || '안전 확인'].filter(Boolean) : []
+  const label = detected_crop === '일상' ? '일상 대화' : detected_crop
   return messageSchema.parse({
     message_id: 'msg_txt_' + Date.now(),
     speaker,
     source_lang: farmer ? 'ko' : 'vi',
     target_lang: farmer ? 'vi' : 'ko',
+    detected_crop,
     source_text: textInput,
     translated_text: farmer
-      ? `[시연 번역 · ${crop}] ${textInput}`
-      : `[시연 한국어 번역 · ${crop}] ${textInput}`,
+      ? `[시연 번역 · ${label}] ${textInput}`
+      : `[시연 한국어 번역 · ${label}] ${textInput}`,
     korean_summary: textInput,
-    action_guide: [textInput],
+    action_guide: detected_crop === '일상' ? [] : [textInput],
     terms_explained: [],
     safety_alert: isRisk
       ? {

@@ -64,7 +64,7 @@ export async function storeAudio(key: string, audio?: string | null) {
 export async function saveNote(state: State, note: Saved): Promise<State> {
   const next = {
     ...state, notes: [note, ...state.notes],
-    messages: state.messages.filter(m => m.crop !== note.value.crop),
+    messages: [],
   }
   // Keep all previous recordings reachable until both stores accept the note.
   const audio = note.value.tts_summary_base64

@@ -147,6 +147,9 @@ main { padding-bottom: 36px; }
 .from strong { font-size: 1.1rem; color: var(--ink); }
 .from time { margin-left: auto; font-size: .91rem; }
 .sampleMark { font-size: .82rem; background: #f3f4f0; border-radius: 6px; padding: 2px 6px; }
+.autoChip { font-size: .82rem; font-weight: 700; color: var(--deep); background: var(--tint); border: 1px solid #cce3d3; border-radius: 999px; padding: 4px 10px; }
+.topicBadge { font-size: .76rem; font-weight: 700; color: var(--deep); background: var(--tint); border: 1px solid #cce3d3; border-radius: 999px; padding: 2px 8px; }
+.topicBadge.daily { color: #36506b; background: #eef4fa; border-color: #cbdceb; }
 .source { font-size: 1.21rem; font-weight: 590; margin: 10px 0 16px; }
 .translation { background: var(--tint); padding: 10px 18px 15px; border-radius: 16px; }
 .translation .row b, .steps h3 svg, .terms svg { color: var(--deep); }

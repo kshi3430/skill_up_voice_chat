@@ -9,6 +9,7 @@ CropType = Literal["사과", "마늘", "복숭아", "자두", "기타"]
 SafetyCategory = Literal["none", "pesticide", "heatwave", "machinery", "emergency", "number_mismatch"]
 
 VALID_CROPS: tuple[str, ...] = ("사과", "마늘", "복숭아", "자두", "기타")
+VALID_DETECTED_CROPS: tuple[str, ...] = ("사과", "마늘", "복숭아", "자두", "기타", "일상")
 REQUIRED_JOB_SLOTS: tuple[str, ...] = (
     "date",
     "location",
@@ -54,6 +55,7 @@ class TranslateVoiceResponse(BaseModel):
     speaker: SpeakerType
     source_lang: Literal["ko", "vi"]
     target_lang: Literal["ko", "vi"]
+    detected_crop: str = "일상"
     source_text: str
     normalized_ko: str
     translated_text: str
@@ -71,7 +73,7 @@ class WorkNoteMessage(BaseModel):
 
 
 class WorkNoteRequest(BaseModel):
-    crop: str = "사과"
+    crop: str = "auto"
     messages: list[WorkNoteMessage] = Field(default_factory=list)
 
 

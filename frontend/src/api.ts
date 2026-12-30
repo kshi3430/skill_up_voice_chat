@@ -1,6 +1,6 @@
 import * as examples from './demo'
 import { z } from 'zod'
-import { healthSchema, jobSchema, messageSchema, noteSchema, type Crop, type Message, type Slots, type Speaker } from './contracts'
+import { healthSchema, jobSchema, messageSchema, noteSchema, type Message, type Slots, type Speaker } from './contracts'
 
 export const CUSTOM_BASE_KEY = 'oneulbat.api_base'
 const envBase = (import.meta.env.VITE_API_BASE_URL ?? '').trim().replace(/\/+$/, '')
@@ -142,24 +142,33 @@ function recording(audio?: Blob) {
 
 export const health = () => request('health', healthSchema)
 
+function inferCropHint(messages: Message[]): string {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const dc = messages[i].detected_crop
+    if (dc && dc !== '일상' && dc !== '기타') return dc
+  }
+  return 'auto'
+}
+
 export async function translate(
-  crop: Crop,
   speaker: Speaker,
   previous: Message[],
   audio?: Blob,
   risk = false,
   textInput?: string,
+  daily = false,
 ) {
   const trimmed = textInput?.trim()
   if (isDemo()) {
-    if (trimmed) return examples.translateTextExample(crop, speaker, trimmed)
-    return examples.translateExample(crop, speaker, risk, previous)
+    if (trimmed) return examples.translateTextExample(speaker, trimmed)
+    return examples.translateExample(speaker, risk, previous, daily)
   }
 
   const form = trimmed ? new FormData() : recording(audio)
   form.append('speaker', speaker)
-  form.append('crop', crop)
-  form.append('context', previous.at(-1)?.korean_summary ?? '')
+  const last = previous.at(-1)
+  const ctxSummary = last ? (last.detected_crop && last.detected_crop !== '일상' ? `[${last.detected_crop}] ${last.korean_summary}` : last.korean_summary) : ''
+  form.append('context', ctxSummary)
   if (trimmed) form.append('text_override', trimmed)
 
   const result = await request('translate-voice', messageSchema, form)
@@ -173,13 +182,14 @@ export async function translate(
   return result
 }
 
-export async function summarize(crop: Crop, messages: Message[]) {
-  if (isDemo()) return examples.noteExample(crop, messages)
+export async function summarize(messages: Message[]) {
+  if (isDemo()) return examples.noteExample(messages)
+  const cropHint = inferCropHint(messages)
   const result = await request(
     'work-note',
     noteSchema,
     JSON.stringify({
-      crop,
+      crop: cropHint,
       messages: messages.map(({ speaker, source_text, translated_text }) => ({
         speaker,
         source_text,
@@ -187,7 +197,6 @@ export async function summarize(crop: Crop, messages: Message[]) {
       })),
     }),
   )
-  if (result.crop !== crop) throw new Error(invalid)
   return result
 }
 
