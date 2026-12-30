@@ -313,11 +313,18 @@ async def test_audio_and_api_integration() -> None:
             patch.object(tts_service, "_synthesize_once", side_effect=RuntimeError("Offline sandbox")),
             patch.object(stt_service, "transcribe_bytes", side_effect=spy_transcribe),
         ):
-            # 1. 루트 테스트 페이지, /console, 정적 자원 및 404 JSON 응답
+            # 1. 루트 정식 React 프론트엔드, 정적 자산(/mark.svg, /assets/*.js), /console 및 404 JSON 응답
             r_idx = await client.get("/")
-            assert r_idx.status_code == 200 and "오늘밭 AI" in r_idx.text
+            assert r_idx.status_code == 200
+            assert "<title>오늘밭 AI · 현장 통역</title>" in r_idx.text
+            assert "/assets/" in r_idx.text
+            import re as _re
+            m_js = _re.search(r'src="(/assets/[^"]+\.js)"', r_idx.text)
+            assert m_js is not None, r_idx.text
+            assert (await client.get(m_js.group(1))).status_code == 200
+            assert (await client.get("/mark.svg")).status_code == 200
             r_con = await client.get("/console")
-            assert r_con.status_code == 200 and "오늘밭 AI" in r_con.text
+            assert r_con.status_code == 200 and "text_override" in r_con.text
             assert (await client.get("/static/app.js")).status_code == 200
             r_missing = await client.get("/api/nonexistent")
             assert r_missing.status_code == 404

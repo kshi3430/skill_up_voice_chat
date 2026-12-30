@@ -89,10 +89,10 @@ if ($Tunnel -eq "cloudflared") {
 
 Write-Host "`n오늘밭 AI 서버 시작: http://${BindHost}:${Port}" -ForegroundColor Green
 Write-Host "활성 모델: STT=$WhisperModel | LLM=$OllamaModel | TTS=edge-tts" -ForegroundColor Cyan
-if (Test-Path ".\frontend\dist\index.html") {
+if ((Test-Path ".\frontend\dist\index.html") -or (Test-Path ".\static\frontend_dist\index.html")) {
     Write-Host "정식 현장 통역 웹 UI: http://127.0.0.1:${Port}/" -ForegroundColor Green
 } else {
-    Write-Host "백엔드 테스트 콘솔 (frontend/dist 미빌드 폴백): http://127.0.0.1:${Port}/" -ForegroundColor Yellow
+    Write-Host "백엔드 테스트 콘솔 (정식 웹 빌드 미포함 폴백): http://127.0.0.1:${Port}/" -ForegroundColor Yellow
 }
 Write-Host "백엔드 단독 디버그 콘솔: http://127.0.0.1:${Port}/console" -ForegroundColor Cyan
 & .\.venv\Scripts\python.exe -m uvicorn app.main:app --host $BindHost --port $Port

@@ -52,6 +52,16 @@ logger = logging.getLogger(__name__)
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 FRONTEND_DIST_DIR = BASE_DIR / "frontend" / "dist"
+PREBUILT_FRONTEND_DIR = STATIC_DIR / "frontend_dist"
+
+
+def _get_active_frontend_dir() -> Path | None:
+    """로컬 재빌드본(frontend/dist) → Git 포함 사전 빌드본(static/frontend_dist) 순으로 탐색."""
+    if (FRONTEND_DIST_DIR / "index.html").is_file():
+        return FRONTEND_DIST_DIR
+    if (PREBUILT_FRONTEND_DIR / "index.html").is_file():
+        return PREBUILT_FRONTEND_DIR
+    return None
 
 
 class APIError(Exception):
@@ -275,10 +285,10 @@ def _coerce_slots(data: dict[str, Any], fallback: JobSlots | None = None) -> Job
 
 @app.get("/")
 async def index() -> FileResponse:
-    frontend_index = FRONTEND_DIST_DIR / "index.html"
-    if frontend_index.is_file():
+    active_dir = _get_active_frontend_dir()
+    if active_dir is not None:
         return FileResponse(
-            frontend_index,
+            active_dir / "index.html",
             headers={"Cache-Control": "no-cache, must-revalidate"},
         )
     return FileResponse(
@@ -576,14 +586,15 @@ async def job_request(
 
 @app.get("/{asset_path:path}", include_in_schema=False)
 async def serve_frontend_asset(asset_path: str) -> Response:
-    """frontend/dist 빌드 정적 자산 서빙 (경로 탈출 방지 및 /api/* 미매칭 시 JSON 404)."""
-    if asset_path.startswith("api/") or asset_path == "api" or not FRONTEND_DIST_DIR.is_dir():
+    """정식 프론트엔드(frontend/dist 또는 static/frontend_dist) 정적 자산 서빙 (경로 탈출 방지 및 /api/* 미매칭 시 JSON 404)."""
+    active_dir = _get_active_frontend_dir()
+    if asset_path.startswith("api/") or asset_path == "api" or active_dir is None:
         return JSONResponse(
             status_code=404,
             content={"error_code": "NOT_FOUND", "message": "요청한 경로를 찾을 수 없습니다."},
         )
 
-    dist_root = FRONTEND_DIST_DIR.resolve()
+    dist_root = active_dir.resolve()
     candidate = (dist_root / asset_path).resolve()
     if candidate.is_relative_to(dist_root) and candidate.is_file():
         return FileResponse(candidate)
