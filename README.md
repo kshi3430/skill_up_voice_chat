@@ -1,83 +1,103 @@
-# 음성 AI 에이전트 웹앱 (STT + Ollama Tool Calling + Neural TTS)
+# 오늘밭 AI 백엔드 (온프레미스 로컬 AI 음성대화 서버)
 
-마이크 음성 입력(STT) → 로컬 에이전트(Ollama `qwen2.5:7b` 네이티브 Tool Calling) → 실시간 도구 실행 카드 스트리밍(SSE) & 뉴럴 음성 답변(TTS)을 단일 서버로 제공하고, **Cloudflare Tunnel / Pinggy**로 외부 `https://` 시연 링크를 띄우기 위한 프로젝트입니다.
+의성군 농촌 현장을 위한 **한국어(경북·의성 사투리 포함) ↔ 베트남어(`vi`)** 양방향 음성대화 AI 모델 서빙 백엔드입니다.  
+단일 GPU(**Windows / NVIDIA RTX A4000 VRAM 16GB**) 환경에서 안정적으로 동작하며, 외부 벡터DB나 클라우드 LLM API 없이 **CPU 인메모리 RAG + 규칙 기반 안전 가드레일**을 결합했습니다.
 
-- **STT**: `faster-whisper` (기본 `large-v3-turbo`, CUDA 자동 감지 / CPU 폴백)
-- **Agent & LLM**: 프레임워크 없이 Ollama `/api/chat` 네이티브 `tools` 파라미터로 직접 구현 (`qwen2.5:7b`, 요청당 최대 5회 도구 실행 제한)
-- **Tools**: 실시간 한국 시각(`get_current_time`), 웹 검색(`ddgs` + HTML 폴백), 영구 일정 관리(`data/todos.json`), 사용자 PC 대화 내용 `.txt` 다운로드(`download_conversation_txt` — 서버 임의 파일 작성 없음)
-- **TTS**: `edge-tts` 한국어/다국어 뉴럴 음성 4종 (`선희`, `인준`, `브라이언`, `아바` — ON/OFF 토글 지원)
-- **웹 UI**: Node 빌드 없이 순수 `static/`(HTML/CSS/JS) + SSE 실시간 도구 실행 카드 + 실시간 일정 리스트 패널
+## 핵심 AI 구성
 
-## 파일 및 폴더 구조
+| 구성 요소 | 사용 기술 | VRAM 사용 | 비고 |
+| :--- | :--- | :--- | :--- |
+| **STT** | `faster-whisper` (`large-v3-turbo`) | 약 1.5~2.0 GB | Windows CUDA DLL 자동 등록, `PyAV` 디코딩, 실패 시 CPU `int8` 폴백, `ko`/`vi` 고정 + 작목별 `initial_prompt` 주입 |
+| **LLM** | `Ollama` (`gemma3:12b` Q4) | 약 8.0~9.0 GB | `keep_alive: -1` 상시 로드, `format: "json"` 강제 출력, 2단계(`normalized_ko` → 번역·행동지시) 생성 |
+| **TTS** | `edge-tts` (`ko-KR-SunHiNeural` / `vi-VN-HoaiMyNeural`) | 0 GB | `data:audio/mpeg;base64,...` 반환, 오프라인 시 무음 WAV `base64` 자동 폴백 |
+| **RAG & 가드레일** | 순수 Python CPU 인메모리 | 0 GB (RAM) | `aliases` + 음절 2·3-gram BM25, 농촌진흥청·농업인안전365 안전 매뉴얼, 한글 수사 보정 및 번역문 숫자 보존 검증 |
+
+## 폴더 구조
 
 ```text
-voice-chat-demo/
+skill_up_음성대화/
 ├── app/
 │   ├── config.py        # .env 환경변수 관리
-│   ├── stt.py           # faster-whisper 음성 인식 서비스
-│   ├── llm.py           # Ollama /api/chat 호출 및 모델 다운로드 서비스
-│   ├── tools.py         # 현재 시각(KST), 웹 검색, 일정 CRUD, 대화 TXT 다운로드 도구
-│   ├── agent.py         # 최대 5회 제한 Tool Calling 에이전트 루프 (<tool_call> 폴백 포함)
-│   ├── tts.py           # edge-tts 뉴럴 음성 합성 서비스
-│   └── main.py          # FastAPI 정적 서빙, REST 및 SSE 스트리밍 엔드포인트
-├── data/                # 로컬 영구 데이터 폴더 (data/todos.json 자동 생성)
-├── static/
-│   ├── index.html       # 중앙 AI 캐릭터 + 도구 실행 피드 + 일정 리스트 패널
-│   ├── styles.css       # 반응형 다크 테마 스타일
-│   └── app.js           # 마이크 녹음, SSE 스트림 파서, 도구 카드, XSS 방지 렌더링
-├── tests/
-│   ├── test_tools_and_agent.py  # 파일 샌드박스·일정 CRUD·에이전트·SSE 단위 테스트
-│   └── test_e2e.py              # 오디오 포맷별 STT·폴백·동시성 통합 테스트
+│   ├── schemas.py       # 확정 API 4종 Pydantic 스키마
+│   ├── rag.py           # aliases + 음절 2·3-gram BM25 하이브리드 검색기 & STT 힌트 빌더
+│   ├── guardrail.py     # 한글 수사 보정, 위험 키워드 강제 트리거, 숫자 누락 검증기
+│   ├── prompts.py       # 2단계 통역(normalized_ko 선 복원)·작업노트·멀티턴 접수 프롬프트
+│   ├── stt.py           # Windows CUDA DLL 등록 + PyAV 디코더 + faster-whisper
+│   ├── llm.py           # Ollama /api/chat JSON 클라이언트
+│   ├── tts.py           # edge-tts + 오프라인 무음 WAV 폴백
+│   ├── matcher.py       # 가상 인력풀 적합도 점수 추천기 (상위 3명)
+│   └── main.py          # FastAPI 서버, CORS(*), 확정 API 4종 & 테스트 UI 서빙
+├── data/
+│   ├── gyeongbuk_dialect_agri.json  # 의성 4대 작목 용어·다의어·경북 사투리 사전
+│   ├── safety_manuals.json          # 농촌진흥청·농업인안전365 안전 매뉴얼 청크
+│   └── mock_workers.json            # 가상 계절근로자 인력풀 (시연용)
+├── static/              # 백엔드 단독 테스트 & 비상 시연용 모바일 반응형 웹 UI (/)
 ├── scripts/
 │   ├── setup_windows.ps1
 │   └── start_windows.ps1
+├── tests/
+│   └── test_backend.py  # RAG·가드레일·폴백·API 4종 통합 테스트
 ├── .env.example
+├── .gitignore
 └── requirements.txt
 ```
 
-## 제공 도구 및 보안 범위
+## Windows PC(RTX A4000 16GB) 실행 가이드
 
-| 분류 | 도구 이름 | 동작 및 보안 제약 |
-|---|---|---|
-| **현재 시각** | `get_current_time()` | 매 요청 시스템 프롬프트에 한국 표준시(KST)를 실시간 주입하고 도구로도 정확한 날짜·요일·시간 반환 |
-| **웹 검색** | `web_search(query)` | API 키 없이 DuckDuckGo(`ddgs` + HTML Lite 이중 폴백) 상위 3~5개 결과 조회. 오류 시 예외 중단 없이 실패 안내 반환 |
-| **대화 TXT 저장** | `download_conversation_txt()` | 서버 디스크에 임의 파일을 생성하지 않고, 사용자 브라우저로 현재 대화 기록 `.txt` 다운로드를 트리거 (상단 버튼 클릭 겸용) |
-| **일정 관리** | `add_todo(title, due)`, `list_todos()`, `complete_todo(todo_id)`, `delete_todo(todo_id)` | `data/todos.json`에 임시 파일 교체(`os.replace`) 방식으로 원자적 영구 저장 |
-| **프롬프트·XSS 보안** | 에이전트 루프 & 웹 UI | 외부 `system`/`tool` 역할 주입 차단, 검색 결과·파일 내용을 비신뢰 데이터로 태깅하여 프롬프트 인젝션 방어, 한 요청당 최대 5회 도구 실행 제한, 프론트엔드 전 영역 `textContent` 전용 렌더링 |
-
-## 주요 API
-
-| 메서드 | 경로 | 설명 |
-|---|---|---|
-| `GET` | `/` | 웹 에이전트 UI |
-| `GET` | `/api/health` | STT, Ollama, TTS 및 등록된 에이전트 도구 상태 |
-| `GET` | `/api/todos` | 현재 저장된 일정 리스트 조회 |
-| `POST` | `/api/todos` | 웹 UI에서 새 일정 직접 추가 |
-| `PATCH` | `/api/todos/{todo_id}` | 웹 UI에서 일정 완료/미완료 토글 |
-| `DELETE` | `/api/todos/{todo_id}` | 웹 UI에서 일정 직접 삭제 |
-| `POST` | `/api/voice-chat/stream` | 오디오 업로드 → SSE 실시간 이벤트(`stt_done`, `tool_start`, `tool_end`, `answer`, `error`) |
-| `POST` | `/api/chat/stream` | 텍스트 입력 → SSE 실시간 이벤트(`tool_start`, `tool_end`, `answer`, `error`) |
-| `POST` | `/api/voice-chat` / `/api/chat` | 기존 비스트리밍 JSON 호환 엔드포인트 (`tool_events` 포함) |
-| `POST` | `/api/tts` | 텍스트 → 뉴럴 음성(`audio/mpeg`) 합성 |
-
-## Windows PC(A4000)에서 실행하기
-
+### 1. 저장소 클론 및 자동 세팅
 ```powershell
+git clone https://github.com/kshi3430/skill_up_voice_chat.git
+cd skill_up_voice_chat
+
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 .\scripts\setup_windows.ps1
+```
+`setup_windows.ps1`은 지원되는 Python(`3.12 → 3.11 → 3.10 → 3.13`)을 탐색해 `.venv`를 생성하고, `requirements.txt`(Windows용 `nvidia-cublas-cu12`, `nvidia-cudnn-cu12` 포함), `.env`, Ollama 기본 모델(`gemma3:12b`)을 자동 준비합니다.
 
-# Cloudflare Tunnel 실행 (기본)
+### 2. 서버 실행
+```powershell
+# 같은 네트워크(Wi-Fi/LAN) 팀원 프론트엔드 연동용 (기본)
 .\scripts\start_windows.ps1
 
-# 학교/회사망에서 trycloudflare.com 차단 시 Pinggy 터널 실행
+# 외부 HTTPS 시연 링크가 필요한 경우 (Cloudflare Tunnel)
+.\scripts\start_windows.ps1 -Tunnel cloudflared
+
+# 학교/기관망에서 trycloudflare.com 차단 시 (Pinggy SSH 터널)
 .\scripts\start_windows.ps1 -Tunnel pinggy
 ```
+기동 시 콘솔에 출력되는 팀원 연동용 IP(`http://<로컬_IP>:8000`)를 프론트엔드 `.env`의 `VITE_API_BASE_URL`에 설정합니다.
 
-## 문법 검사 및 테스트 실행
+### 3. 수동 실행 (macOS / Linux 포함)
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
+ollama pull gemma3:12b
+uvicorn app.main:app --host 0.0.0.0 --port 8000
+```
+
+## 확정 API 엔드포인트 (4종)
+
+모든 응답은 CORS(`*`)를 허용하며, 에러 시 항상 `{"error_code": "...", "message": "..."}` JSON으로 응답합니다.
+
+| 메서드 | 경로 | 설명 |
+| :--- | :--- | :--- |
+| `GET` | `/api/health` | STT / LLM / TTS 상태 확인 (`{"status":"ok","models":{...}}`) |
+| `POST` | `/api/translate-voice` | `multipart/form-data`: `audio` 또는 `text_override`, `speaker`(`farmer`\|`worker`), `crop`, `context` → `normalized_ko` 포함 통역·행동지시·안전 경고·음성 반환 |
+| `POST` | `/api/work-note` | `application/json`: `crop`, `messages` → 한·베 병기 작업노트 + 베트남어 요약 음성 |
+| `POST` | `/api/job-request` | `multipart/form-data`: `audio` 또는 `text_override`, `current_slots` → 멀티턴 슬롯 필링, 완료 시 `recommended_workers` 상위 3명 |
+| `GET` | `/` | 백엔드 단독 테스트 & 비상 시연용 모바일 반응형 웹 콘솔 |
+
+## 검증 및 테스트 실행
 
 ```bash
 python3 -m py_compile app/*.py tests/*.py
 node --check static/app.js
-./.venv/bin/python tests/test_tools_and_agent.py
-./.venv/bin/python tests/test_e2e.py
+./.venv/bin/python tests/test_backend.py
 ```
+
+### 참고
+- `.env`는 Git에 커밋되지 않습니다. 설정 변경이 필요하면 `.env.example`을 복사해 사용하세요.
+- `data/*.json`은 RAG·안전 가드레일·가상 인력 추천을 위한 필수 정적 데이터이므로 Git 저장소에 함께 포함됩니다.
+- 본 시연 환경에서는 실제 개인정보 대신 가상 인력풀(`data/mock_workers.json`)과 공공 안전자료만 사용합니다.

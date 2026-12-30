@@ -55,14 +55,23 @@ if (-not (Test-Path ".env")) {
     Write-Host ".env 파일을 생성했습니다." -ForegroundColor Green
 }
 
+$OllamaModel = "gemma3:12b"
+if (Test-Path ".env") {
+    $line = Get-Content ".env" | Where-Object { $_ -match "^OLLAMA_MODEL=" } | Select-Object -First 1
+    if ($line) {
+        $parsed = $line.Split("=", 2)[1].Trim()
+        if ($parsed) { $OllamaModel = $parsed }
+    }
+}
+
 Write-Host "=== 4. Ollama 확인 ===" -ForegroundColor Cyan
 if (Get-Command ollama -ErrorAction SilentlyContinue) {
-    Write-Host "Ollama 설치 확인됨. 기본 대화 모델(qwen2.5:7b)을 확인합니다..." -ForegroundColor Green
-    ollama pull qwen2.5:7b
+    Write-Host "Ollama 설치 확인됨. 모델($OllamaModel)을 다운로드/확인합니다..." -ForegroundColor Green
+    ollama pull $OllamaModel
 } else {
     Write-Host "Ollama가 설치되어 있지 않습니다." -ForegroundColor Yellow
     Write-Host "설치: winget install Ollama.Ollama  (또는 https://ollama.com/download)" -ForegroundColor Yellow
-    Write-Host "설치 후 실행: ollama pull qwen2.5:7b" -ForegroundColor Yellow
+    Write-Host "설치 후 실행: ollama pull $OllamaModel" -ForegroundColor Yellow
 }
 
 Write-Host "=== 5. 터널 도구 확인 ===" -ForegroundColor Cyan

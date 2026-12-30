@@ -1,7 +1,7 @@
 ﻿param(
     [switch]$NoTunnel,
     [ValidateSet("cloudflared", "pinggy", "none")]
-    [string]$Tunnel = "cloudflared"
+    [string]$Tunnel = "none"
 )
 
 $ErrorActionPreference = "Stop"
@@ -12,16 +12,22 @@ if (-not (Test-Path ".\.venv\Scripts\python.exe")) {
     throw ".venv가 없습니다. 먼저 .\scripts\setup_windows.ps1 를 실행해 주세요."
 }
 
+$BindHost = "0.0.0.0"
 $Port = 8000
 if (Test-Path ".env") {
-    $line = Get-Content ".env" | Where-Object { $_ -match "^PORT=" } | Select-Object -First 1
-    if ($line) {
-        $parsed = $line.Split("=", 2)[1].Trim()
-        if ($parsed -match "^\d+$") { $Port = [int]$parsed }
+    $hostLine = Get-Content ".env" | Where-Object { $_ -match "^HOST=" } | Select-Object -First 1
+    if ($hostLine) {
+        $parsedHost = $hostLine.Split("=", 2)[1].Trim()
+        if ($parsedHost) { $BindHost = $parsedHost }
+    }
+    $portLine = Get-Content ".env" | Where-Object { $_ -match "^PORT=" } | Select-Object -First 1
+    if ($portLine) {
+        $parsedPort = $portLine.Split("=", 2)[1].Trim()
+        if ($parsedPort -match "^\d+$") { $Port = [int]$parsedPort }
     }
 }
 
-# 기존 구버전 서버 프로세스가 동일 포트를 점유 중이면 자동 종료해 최신 코드가 확실히 반영되도록 보장
+# 기존 구버전 서버 프로세스가 동일 포트를 점유 중이면 자동 종료
 try {
     $existingConns = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
     if ($existingConns) {
@@ -35,6 +41,23 @@ try {
         Start-Sleep -Milliseconds 600
     }
 } catch {}
+
+# 같은 네트워크의 팀원(프론트엔드)이 접속할 로컬 IP 표시
+Write-Host "=== 팀원(프론트엔드) 연동용 로컬 IP 확인 ===" -ForegroundColor Cyan
+try {
+    $ips = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+        Where-Object { $_.IPAddress -notlike "127.*" -and $_.IPAddress -notlike "169.254.*" } |
+        Select-Object -ExpandProperty IPAddress -Unique
+    if ($ips) {
+        foreach ($ip in $ips) {
+            Write-Host "  -> http://${ip}:${Port}" -ForegroundColor Green
+        }
+    } else {
+        Write-Host "  -> http://127.0.0.1:${Port}" -ForegroundColor Green
+    }
+} catch {
+    Write-Host "  -> http://127.0.0.1:${Port}" -ForegroundColor Green
+}
 
 if ($NoTunnel) {
     $Tunnel = "none"
@@ -52,5 +75,6 @@ if ($Tunnel -eq "cloudflared") {
     Start-Process powershell -ArgumentList "-NoExit", "-Command", "ssh -o StrictHostKeyChecking=no -o PubkeyAuthentication=no -p 443 -R0:127.0.0.1:$Port free.pinggy.io"
 }
 
-Write-Host "음성 AI 에이전트 서버 시작 (v0.4.0): http://127.0.0.1:$Port" -ForegroundColor Green
-& .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port $Port
+Write-Host "`n오늘밭 AI 백엔드 서버 시작: http://${BindHost}:${Port}" -ForegroundColor Green
+Write-Host "모바일 테스트 UI: http://127.0.0.1:${Port}/" -ForegroundColor Green
+& .\.venv\Scripts\python.exe -m uvicorn app.main:app --host $BindHost --port $Port

@@ -67,10 +67,10 @@ class AudioDecodeError(ValueError):
 
 
 def decode_audio_bytes(raw_bytes: bytes, sampling_rate: int = 16000) -> np.ndarray:
-    """PyAV 버전(12~18+)에 관계없이 오디오 바이트를 16kHz mono float32 파형으로 디코딩.
+    """PyAV 버전(12~18+)에 관계없이 브라우저 녹음 오디오를 16kHz mono float32 파형으로 디코딩.
 
     faster-whisper 내장 decode_audio()는 av.open(..., metadata_errors="ignore")를 고정 호출해
-    최신 PyAV(av>=14~18)에서 TypeError가 발생하므로 직접 안전하게 디코딩해 ndarray로 전달한다.
+    최신 PyAV(av>=14~18)에서 TypeError가 발생하므로 직접 디코딩해 ndarray로 전달한다.
     """
     if not raw_bytes:
         raise AudioDecodeError("빈 오디오 데이터입니다.")
@@ -134,8 +134,7 @@ def decode_audio_bytes(raw_bytes: bytes, sampling_rate: int = 16000) -> np.ndarr
     if not chunks:
         return np.zeros((0,), dtype=np.float32)
 
-    pcm = np.concatenate(chunks).astype(np.float32) / 32768.0
-    return pcm
+    return np.concatenate(chunks).astype(np.float32) / 32768.0
 
 
 @dataclass
@@ -147,7 +146,7 @@ class TranscriptionResult:
 
 
 class STTService:
-    """faster-whisper 기반 음성 인식 서비스 (GPU 자동 감지, DLL 등록 및 CPU 자동 폴백)."""
+    """faster-whisper 기반 한·베트남어 음성 인식 서비스 (CUDA 자동 감지 + CPU int8 폴백)."""
 
     def __init__(self) -> None:
         self._model = None
@@ -190,9 +189,9 @@ class STTService:
                 compute_type=compute_type,
             )
         except Exception as exc:
-            # 시연 현장에서 외부 네트워크(Hugging Face)가 막혔을 때 로컬 캐시 전용 모드로 재시도
+            # 외부 네트워크가 차단된 시연 환경을 대비해 로컬 캐시 전용으로 재시도
             logger.warning(
-                "Whisper load failed online (%s). Retrying with local_files_only=True.",
+                "Whisper online load failed (%s). Retrying with local_files_only=True.",
                 exc,
             )
             try:
@@ -219,12 +218,8 @@ class STTService:
             self._resolved_compute_type = compute_type
             self._load_error = None
         except Exception as exc:
-            # CUDA 로드 실패 시 자동으로 CPU int8 폴백 (명시적으로 cuda를 강제한 경우도 시연 중단을 막기 위해 폴백)
             if device == "cuda" and not force_cpu:
-                logger.warning(
-                    "CUDA Whisper load failed (%s). Falling back to CPU int8.",
-                    exc,
-                )
+                logger.warning("CUDA Whisper load failed (%s). Falling back to CPU int8.", exc)
                 self._fallback_reason = f"CUDA 로드 실패로 CPU 전환됨: {exc}"
                 self._model = self._instantiate_whisper(device="cpu", compute_type="int8")
                 self._resolved_device = "cpu"
@@ -244,6 +239,13 @@ class STTService:
                 return
             self._load_model_locked(force_cpu=False)
 
+    def status_label(self) -> str:
+        if self._model is not None:
+            return "ready"
+        if self._load_error:
+            return "error"
+        return "not_loaded"
+
     def status(self) -> dict[str, Any]:
         device, compute_type = (
             (self._resolved_device, self._resolved_compute_type)
@@ -255,17 +257,21 @@ class STTService:
             "model": settings.whisper_model,
             "device": device,
             "compute_type": compute_type,
-            "language": settings.whisper_language or "auto",
             "error": self._load_error,
             "fallback_reason": self._fallback_reason,
         }
 
-    def _run_transcribe_locked(self, waveform: np.ndarray) -> tuple[str, str, float]:
+    def _run_transcribe_locked(
+        self,
+        waveform: np.ndarray,
+        language: str,
+        initial_prompt: str | None = None,
+    ) -> tuple[str, str, float]:
         assert self._model is not None
-        language = settings.whisper_language or None
         segments, info = self._model.transcribe(
             waveform,
             language=language,
+            initial_prompt=initial_prompt,
             beam_size=3,
             condition_on_previous_text=False,
             no_speech_threshold=0.6,
@@ -273,12 +279,11 @@ class STTService:
             compression_ratio_threshold=2.4,
             vad_filter=True,
             vad_parameters={
-                "threshold": 0.55,
+                "threshold": 0.5,
                 "min_speech_duration_ms": 200,
                 "min_silence_duration_ms": 400,
             },
         )
-        # 저신뢰 무음 환각 세그먼트 필터링
         valid_texts: list[str] = []
         for seg in segments:
             t = seg.text.strip()
@@ -291,22 +296,27 @@ class STTService:
             valid_texts.append(t)
 
         text = " ".join(valid_texts).strip()
-        detected_lang = getattr(info, "language", settings.whisper_language or "unknown")
+        detected_lang = getattr(info, "language", language)
         duration_sec = float(getattr(info, "duration", len(waveform) / 16000.0))
         return text, detected_lang, duration_sec
 
-    def transcribe_bytes(self, raw_bytes: bytes) -> TranscriptionResult:
+    def transcribe_bytes(
+        self,
+        raw_bytes: bytes,
+        language: str = "ko",
+        initial_prompt: str | None = None,
+    ) -> TranscriptionResult:
         start = time.perf_counter()
         waveform = decode_audio_bytes(raw_bytes, sampling_rate=16000)
         duration_sec = len(waveform) / 16000.0
 
-        # 0.15초 미만이거나 배경 미세 노이즈 수준의 저에너지 오디오는 모델 호출 없이 빈 결과 반환 (무음 환각 방지)
+        # 0.15초 미만 또는 미세 노이즈 수준 무음 필터링 (환각 방지)
         peak = float(np.max(np.abs(waveform))) if len(waveform) > 0 else 0.0
         rms = float(np.sqrt(np.mean(waveform * waveform))) if len(waveform) > 0 else 0.0
         if len(waveform) < 2400 or peak < 0.012 or rms < 0.002:
             return TranscriptionResult(
                 text="",
-                language=settings.whisper_language or "unknown",
+                language=language,
                 duration_sec=duration_sec,
                 elapsed_sec=time.perf_counter() - start,
             )
@@ -315,9 +325,12 @@ class STTService:
 
         with self._lock:
             try:
-                text, detected_lang, duration_sec = self._run_transcribe_locked(waveform)
+                text, detected_lang, duration_sec = self._run_transcribe_locked(
+                    waveform=waveform,
+                    language=language,
+                    initial_prompt=initial_prompt,
+                )
             except RuntimeError as exc:
-                # 첫 추론 시점에 cublas/cudnn DLL 누락 등으로 실패하면 즉시 CPU로 재로드 후 재시도
                 if self._resolved_device == "cuda":
                     logger.warning(
                         "CUDA inference failed (%s). Reloading Whisper on CPU int8 and retrying.",
@@ -326,21 +339,20 @@ class STTService:
                     self._fallback_reason = f"CUDA 추론 오류로 CPU 전환됨: {exc}"
                     self._model = None
                     self._load_model_locked(force_cpu=True)
-                    text, detected_lang, duration_sec = self._run_transcribe_locked(waveform)
+                    text, detected_lang, duration_sec = self._run_transcribe_locked(
+                        waveform=waveform,
+                        language=language,
+                        initial_prompt=initial_prompt,
+                    )
                 else:
                     raise
 
-        elapsed = time.perf_counter() - start
         return TranscriptionResult(
             text=text,
             language=detected_lang,
             duration_sec=duration_sec,
-            elapsed_sec=elapsed,
+            elapsed_sec=time.perf_counter() - start,
         )
-
-    def transcribe_file(self, file_path: str) -> TranscriptionResult:
-        raw_bytes = Path(file_path).read_bytes()
-        return self.transcribe_bytes(raw_bytes)
 
 
 stt_service = STTService()

@@ -1,0 +1,62 @@
+[
+  {
+    "worker_id": "w_01",
+    "name": "응우옌 반 A (베트남)",
+    "distance_km": 3.2,
+    "experienced_crops": ["사과", "자두"],
+    "experience_years": 2.5,
+    "skill_level": "숙련",
+    "experience": "사과 적과·적엽·수확 2.5년",
+    "base_reason": "의성 안계면 근거리 거주 및 과수 적과 숙련도 우수"
+  },
+  {
+    "worker_id": "w_02",
+    "name": "쩐 티 B (베트남)",
+    "distance_km": 4.8,
+    "experienced_crops": ["사과", "복숭아"],
+    "experience_years": 2.0,
+    "skill_level": "숙련",
+    "experience": "사과 봉지씌우기·복숭아 선과 2년",
+    "base_reason": "섬세한 과실 선별 및 봉지씌우기 작업 경험 풍부"
+  },
+  {
+    "worker_id": "w_03",
+    "name": "레 민 C (베트남)",
+    "distance_km": 5.5,
+    "experienced_crops": ["마늘", "기타"],
+    "experience_years": 3.0,
+    "skill_level": "숙련",
+    "experience": "의성 마늘종 뽑기·멀칭·수확 3년",
+    "base_reason": "의성 마늘 농번기 작업 3년 연속 참여 및 작업 속도 우수"
+  },
+  {
+    "worker_id": "w_04",
+    "name": "팜 티 D (베트남)",
+    "distance_km": 2.4,
+    "experienced_crops": ["자두", "복숭아", "사과"],
+    "experience_years": 1.0,
+    "skill_level": "중급",
+    "experience": "자두·복숭아 수확 및 콘티상자 운반 1년",
+    "base_reason": "농가 인접 거주(2.4km)로 출근 신속, 압상 방지 수확 교육 이수"
+  },
+  {
+    "worker_id": "w_05",
+    "name": "호앙 반 E (베트남)",
+    "distance_km": 7.1,
+    "experienced_crops": ["마늘", "사과", "기타"],
+    "experience_years": 1.5,
+    "skill_level": "중급",
+    "experience": "마늘 꼭지치기·북주기·사과 반사필름 1.5년",
+    "base_reason": "밭작물과 과수 보조작업 모두 가능한 다능 근로자"
+  },
+  {
+    "worker_id": "w_06",
+    "name": "부 티 F (베트남)",
+    "distance_km": 3.9,
+    "experienced_crops": ["사과", "마늘", "복숭아", "자두", "기타"],
+    "experience_years": 0.5,
+    "skill_level": "초보",
+    "experience": "농작업 기초 안전교육 수료, 과수 보조 6개월",
+    "base_reason": "기초 안전교육 수료 및 초보 가능 현장 즉시 배치 적합"
+  }
+]

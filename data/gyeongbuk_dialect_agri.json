@@ -1,0 +1,342 @@
+[
+  {
+    "id": "agri_01",
+    "term": "적과",
+    "category": "agri_term",
+    "crops": ["사과", "자두", "복숭아"],
+    "aliases": ["적과", "적가", "열매솎기", "열매 속기", "알솎기", "과일 솎기"],
+    "standard_ko": "적과(열매솎기)",
+    "meaning_ko": "열매가 너무 많이 달린 가지에서 크기가 작거나 모양이 나쁜 열매를 골라 따내고 건강한 열매만 남기는 작업",
+    "vi_hint": "tỉa bớt quả nhỏ, quả xấu để giữ lại quả khỏe mạnh"
+  },
+  {
+    "id": "agri_02",
+    "term": "중심과",
+    "category": "agri_term",
+    "crops": ["사과"],
+    "aliases": ["중심과", "중심가", "가운데열매", "가운데 열매", "중심 열매"],
+    "standard_ko": "중심과(꽃뭉치 가운데 가장 큰 열매)",
+    "meaning_ko": "사과 꽃뭉치의 한가운데에 열린 가장 크고 모양이 좋은 중심 열매",
+    "vi_hint": "quả chính ở giữa chùm quả (quả to và đẹp nhất)"
+  },
+  {
+    "id": "agri_03",
+    "term": "순치기",
+    "category": "agri_term",
+    "crops": ["사과", "자두", "복숭아"],
+    "aliases": ["순치기", "순지르기", "순 따기", "새순따기", "새순 따기", "적심", "곁순제거"],
+    "standard_ko": "순치기(불필요한 새순 제거)",
+    "meaning_ko": "양분 소모를 막고 열매가 잘 크도록 과도하게 자란 새순 끝이나 곁순을 잘라내는 작업",
+    "vi_hint": "bấm ngọn, cắt bỏ chồi non thừa"
+  },
+  {
+    "id": "agri_04",
+    "term": "도장지",
+    "category": "agri_term",
+    "crops": ["사과", "자두", "복숭아"],
+    "aliases": ["도장지", "웃자란가지", "웃자란 가지", "물가지", "하늘가지"],
+    "standard_ko": "도장지(위로 곧게 웃자란 가지)",
+    "meaning_ko": "열매는 맺지 않고 양분과 햇빛만 가리며 위로 강하게 뻗어 자란 불필요한 가지",
+    "vi_hint": "cành vượt mọc thẳng đứng không ra quả, cần cắt bỏ"
+  },
+  {
+    "id": "agri_05",
+    "term": "적엽",
+    "category": "agri_term",
+    "crops": ["사과", "복숭아"],
+    "aliases": ["적엽", "잎따기", "잎 따기", "이파리따기", "이파리 따기", "잎 제거"],
+    "standard_ko": "적엽(열매 주변 잎 따기)",
+    "meaning_ko": "과실에 햇빛이 골고루 닿아 색이 잘 들도록 열매에 닿아 그늘을 만드는 잎만 골라 따내는 작업",
+    "vi_hint": "vặt bớt lá che nắng quanh quả để quả lên màu đẹp"
+  },
+  {
+    "id": "agri_06",
+    "term": "반사필름",
+    "category": "agri_term",
+    "crops": ["사과", "복숭아"],
+    "aliases": ["반사필름", "은박지", "반사비닐", "반사 비닐", "은박필름", "착색필름"],
+    "standard_ko": "반사필름(바닥 햇빛 반사 비닐)",
+    "meaning_ko": "사과나무 아래 바닥에 깔아 열매 아랫면까지 햇빛이 반사되어 고르게 착색되게 하는 은색 필름",
+    "vi_hint": "màng phủ bạc phản chiếu ánh nắng đặt dưới gốc cây"
+  },
+  {
+    "id": "agri_07",
+    "term": "봉지씌우기",
+    "category": "agri_term",
+    "crops": ["사과", "복숭아"],
+    "aliases": ["봉지씌우기", "봉지 씌우기", "봉지작업", "사과봉지", "복숭아봉지", "과일봉지", "봉지 씌우"],
+    "standard_ko": "봉지씌우기(과실 보호 봉지 작업)",
+    "meaning_ko": "병해충과 농약, 강한 햇빛으로부터 열매를 보호하기 위해 열매 하나씩 전용 종이봉지를 씌우고 고정하는 작업",
+    "vi_hint": "bọc túi giấy bảo vệ từng quả khỏi sâu bệnh"
+  },
+  {
+    "id": "agri_08",
+    "term": "마늘종 뽑기",
+    "category": "agri_term",
+    "crops": ["마늘"],
+    "aliases": ["마늘종", "마늘쫑", "마늘종뽑기", "마늘쫑뽑기", "마늘종 뽑기", "마늘쫑 뽑기", "쫑뽑기", "종뽑기", "마늘대 뽑기"],
+    "standard_ko": "마늘종(마늘 꽃줄기) 뽑기",
+    "meaning_ko": "땅속 마늘 알이 굵어지도록 위로 길게 올라온 마늘 꽃줄기를 마늘 몸체가 다치지 않게 뽑아내는 작업",
+    "vi_hint": "rút ngồng tỏi (cuống hoa tỏi) để củ tỏi bên dưới lớn hơn"
+  },
+  {
+    "id": "agri_09",
+    "term": "북주기",
+    "category": "agri_term",
+    "crops": ["마늘", "기타"],
+    "aliases": ["북주기", "북 주기", "흙덮기", "흙 덮기", "복토", "흙북주기"],
+    "standard_ko": "북주기(작물 밑동에 흙 덮어 주기)",
+    "meaning_ko": "뿌리와 구근이 드러나지 않고 쓰러지지 않도록 고랑의 흙을 긁어 작물 줄기 주변에 두둑하게 덮어 주는 작업",
+    "vi_hint": "vun đất phủ vào gốc cây để chống đổ và bảo vệ củ"
+  },
+  {
+    "id": "agri_10",
+    "term": "멀칭",
+    "category": "agri_term",
+    "crops": ["마늘", "기타"],
+    "aliases": ["멀칭", "비닐멀칭", "비닐 멀티", "비닐씌우기", "멀칭비닐", "두둑비닐"],
+    "standard_ko": "멀칭(밭 두둑 비닐 씌우기)",
+    "meaning_ko": "수분 증발과 잡초 발생을 막고 지온을 유지하기 위해 밭 두둑 표면을 비닐이나 필름으로 덮는 작업",
+    "vi_hint": "phủ màng nilon lên luống đất để giữ ẩm và ngăn cỏ dại"
+  },
+  {
+    "id": "agri_11",
+    "term": "꼭지치기",
+    "category": "agri_term",
+    "crops": ["마늘", "사과", "자두", "복숭아"],
+    "aliases": ["꼭지치기", "꼭지 치기", "꼭지자르기", "꼭지 자르기", "줄기자르기", "마늘꼭지", "사과꼭지"],
+    "standard_ko": "꼭지치기(과실·마늘의 줄기와 꼭지 정리)",
+    "meaning_ko": "수확 후 마늘 줄기와 뿌리를 알맞은 길이로 자르거나 과일이 서로 찔리지 않게 꼭지 길이를 다듬는 작업",
+    "vi_hint": "cắt tỉa cuống quả hoặc cắt rễ, thân tỏi sau thu hoạch"
+  },
+  {
+    "id": "agri_12",
+    "term": "콘티상자",
+    "category": "agri_term",
+    "crops": ["사과", "마늘", "자두", "복숭아", "기타"],
+    "aliases": ["콘티상자", "콘티 상자", "콘티", "콘티박스", "콘티 박스", "컨테이너박스", "수확상자", "빨간상자"],
+    "standard_ko": "콘티상자(수확물 운반용 플라스틱 상자)",
+    "meaning_ko": "수확한 사과·자두·복숭아·마늘을 담고 운반·저장하는 구멍 뚫린 대형 플라스틱 농산물 상자",
+    "vi_hint": "sọt/thùng nhựa đựng nông sản thu hoạch"
+  },
+  {
+    "id": "agri_13",
+    "term": "선과",
+    "category": "agri_term",
+    "crops": ["사과", "자두", "복숭아", "마늘"],
+    "aliases": ["선과", "과실선별", "선별작업", "크기선별", "등급선별"],
+    "standard_ko": "선과(크기·품질별 과일 선별)",
+    "meaning_ko": "수확한 과일을 크기, 색택, 상처 유무에 따라 상품·중품·하품 등급별로 골라 담는 작업",
+    "vi_hint": "phân loại quả theo kích thước, màu sắc và vết trầy xước"
+  },
+  {
+    "id": "agri_14",
+    "term": "압상",
+    "category": "agri_term",
+    "crops": ["자두", "복숭아", "사과"],
+    "aliases": ["압상", "멍자국", "눌림자국", "멍들다", "멍 안 들게"],
+    "standard_ko": "압상(손힘·충격으로 눌려 생긴 과일 멍)",
+    "meaning_ko": "자두나 복숭아를 손끝으로 세게 쥐거나 상자에 떨어뜨려 과육이 눌려 멍드는 손상",
+    "vi_hint": "vết dập do bóp mạnh hoặc rơi (phải cầm nhẹ bằng lòng bàn tay)"
+  },
+  {
+    "id": "agri_15",
+    "term": "과분",
+    "category": "agri_term",
+    "crops": ["자두"],
+    "aliases": ["과분", "하얀분", "하얀 분", "흰가루", "껍질가루"],
+    "standard_ko": "과분(자두 껍질의 자연 보호 하얀 가루)",
+    "meaning_ko": "자두 표면에 자연적으로 형성된 하얀 가루로, 농약이 아니므로 수확 시 손으로 닦아내지 말고 보존해야 함",
+    "vi_hint": "lớp phấn trắng tự nhiên trên vỏ mận (không phải thuốc, đừng lau đi)"
+  },
+  {
+    "id": "agri_16",
+    "term": "과경",
+    "category": "agri_term",
+    "crops": ["사과", "자두", "복숭아"],
+    "aliases": ["과경", "과일꼭지", "열매꼭지", "사과꼭지"],
+    "standard_ko": "과경(열매가 가지에 붙는 꼭지)",
+    "meaning_ko": "사과나 자두 열매가 가지에 연결되는 작은 꼭지 부분으로, 찢어지지 않게 보존하여 수확·적과해야 함",
+    "vi_hint": "cuống quả (cần giữ nguyên, không làm gãy hoặc rách)"
+  },
+  {
+    "id": "agri_17",
+    "term": "수확 가위",
+    "category": "agri_term",
+    "crops": ["사과", "자두", "복숭아", "마늘"],
+    "aliases": ["적과가위", "적과 가위", "전지가위", "전지 가위", "수확가위", "마늘가위"],
+    "standard_ko": "적과·전지가위(과수 작업 전용 가위)",
+    "meaning_ko": "열매솎기나 가지치기 시 열매와 가지에 상처를 내지 않도록 사용하는 날카로운 농업용 가위",
+    "vi_hint": "kéo tỉa quả / kéo cắt cành chuyên dụng"
+  },
+  {
+    "id": "amb_01",
+    "term": "눈 따기",
+    "category": "ambiguous_verb",
+    "crops": ["사과", "자두", "복숭아"],
+    "aliases": ["눈따기", "눈 따기", "꽃눈따기", "꽃눈 따기", "잎눈", "눈을 따", "눈 좀 따"],
+    "standard_ko": "가지의 불필요한 꽃눈·잎눈 제거(적뢰)",
+    "meaning_ko": "사람의 신체 눈(eye)이 아니라 과일나무 가지에 달린 꽃눈·잎눈 중 불필요한 것을 손이나 가위로 떼어내는 작업",
+    "vi_hint": "ngắt bỏ nụ hoa / chồi non thừa trên cành (KHÔNG phải mắt người)"
+  },
+  {
+    "id": "amb_02",
+    "term": "골 타다",
+    "category": "ambiguous_verb",
+    "crops": ["마늘", "기타"],
+    "aliases": ["골타다", "골 타다", "골타기", "골 타기", "골을 타", "고랑타기", "고랑 파기", "골 좀 타"],
+    "standard_ko": "밭고랑 파기(이랑 사이 물길·통로 만들기)",
+    "meaning_ko": "뼈(골)나 탈 것(ride)이 아니라 밭에서 물이 빠지고 걸어 다닐 수 있도록 두둑 사이 고랑을 파고 다듬는 작업",
+    "vi_hint": "đào rãnh thoát nước giữa các luống đất (KHÔNG phải đi xe hay xương)"
+  },
+  {
+    "id": "amb_03",
+    "term": "타서 치다",
+    "category": "ambiguous_verb",
+    "crops": ["사과", "마늘", "자두", "복숭아", "기타"],
+    "aliases": ["타서치다", "타서 치다", "타서 쳐", "타서치소", "물에 타서", "약 치다", "약을 치", "약치기", "방제하다"],
+    "standard_ko": "농약·영양제를 물에 희석하여 살포하기",
+    "meaning_ko": "때리다(hit)나 탑승하다(ride)가 아니라 농약·영양제 원액을 정해진 배율로 물에 섞어 분무기로 뿌리는 작업",
+    "vi_hint": "pha loãng thuốc/phân bón vào nước rồi phun (KHÔNG phải đánh nhau)"
+  },
+  {
+    "id": "amb_04",
+    "term": "매다",
+    "category": "ambiguous_verb",
+    "crops": ["마늘", "사과", "자두", "복숭아", "기타"],
+    "aliases": ["매다", "밭 매다", "밭매기", "밭 매기", "풀 매다", "풀매기", "김매기", "좀 매고", "이랑 매고", "고랑 매고", "매세요", "매주이소"],
+    "standard_ko": "잡초 뽑기 및 김매기 작업",
+    "meaning_ko": "끈으로 묶다(tie)가 아니라 호미 등으로 밭 두둑과 고랑 사이의 잡초를 뽑아 제거하는 작업",
+    "vi_hint": "làm cỏ, nhổ cỏ dại trên luống và rãnh (KHÔNG phải buộc dây)"
+  },
+  {
+    "id": "amb_05",
+    "term": "주워 담다",
+    "category": "ambiguous_verb",
+    "crops": ["사과", "마늘", "자두", "복숭아"],
+    "aliases": ["떨어진거", "낙과", "바닥에 떨어진", "줍다", "주우소", "골라 담"],
+    "standard_ko": "땅에 떨어진 열매(낙과)를 주워 상자에 담기",
+    "meaning_ko": "상품 과실과 섞이지 않도록 바닥에 떨어진 열매를 별도의 상자나 바구니에 분리해 담는 작업",
+    "vi_hint": "nhặt quả rụng dưới đất cho vào sọt riêng (không trộn với quả đẹp)"
+  },
+  {
+    "id": "dia_01",
+    "term": "단디",
+    "category": "dialect",
+    "crops": ["사과", "마늘", "자두", "복숭아", "기타"],
+    "aliases": ["단디", "단디해", "단디하소", "단디해주이소", "단디 좀"],
+    "standard_ko": "단단히·꼼꼼하게·실수 없이",
+    "meaning_ko": "대충하지 말고 빠뜨리는 부분 없이 정확하고 꼼꼼하게 처리하라는 경북 사투리",
+    "vi_hint": "làm thật kỹ, cẩn thận, chắc chắn (không làm qua loa)"
+  },
+  {
+    "id": "dia_02",
+    "term": "퍼뜩",
+    "category": "dialect",
+    "crops": ["사과", "마늘", "자두", "복숭아", "기타"],
+    "aliases": ["퍼뜩", "퍼뜩해", "퍼뜩하소", "얼른", "빨리빨리"],
+    "standard_ko": "빨리·서둘러",
+    "meaning_ko": "지체하지 말고 서둘러 신속하게 진행하라는 경북 사투리",
+    "vi_hint": "nhanh chóng, khẩn trương"
+  },
+  {
+    "id": "dia_03",
+    "term": "냉기소",
+    "category": "dialect",
+    "crops": ["사과", "마늘", "자두", "복숭아", "기타"],
+    "aliases": ["냉기소", "냉기라", "냉겨", "냉기고", "남기소", "남겨두소", "놔두소", "냅두소", "냉겨두소"],
+    "standard_ko": "제거하지 말고 남겨 두세요",
+    "meaning_ko": "가지치기·열매솎기·선별 시 따지 말고 그 자리에 남겨 두라는 경북 사투리",
+    "vi_hint": "giữ lại, chừa lại (đừng cắt hoặc hái bỏ)"
+  },
+  {
+    "id": "dia_04",
+    "term": "솎아내라",
+    "category": "dialect",
+    "crops": ["사과", "마늘", "자두", "복숭아", "기타"],
+    "aliases": ["솎아내라", "속아내라", "솎아내소", "속아내소", "속아", "솎아", "솎아내", "속아내"],
+    "standard_ko": "촘촘한 것을 골라 뽑거나 따내세요",
+    "meaning_ko": "속다(be deceived)가 아니라 너무 빽빽하게 자란 열매나 싹 중 약한 것을 골라 제거하라는 표현",
+    "vi_hint": "tỉa bỏ bớt những quả/cây mọc quá dày hoặc yếu (KHÔNG phải bị lừa)"
+  },
+  {
+    "id": "dia_05",
+    "term": "마카",
+    "category": "dialect",
+    "crops": ["사과", "마늘", "자두", "복숭아", "기타"],
+    "aliases": ["마카", "마카다", "다 같이", "싸그리"],
+    "standard_ko": "전부·모두",
+    "meaning_ko": "일부가 아니라 해당하는 대상 전부를 뜻하는 경북 사투리",
+    "vi_hint": "tất cả, toàn bộ"
+  },
+  {
+    "id": "dia_06",
+    "term": "쪼매",
+    "category": "dialect",
+    "crops": ["사과", "마늘", "자두", "복숭아", "기타"],
+    "aliases": ["쪼매", "쪼매만", "쪼매씩", "조매", "조매만", "쪼깐"],
+    "standard_ko": "조금·약간",
+    "meaning_ko": "양이나 간격을 조금만 조절하라는 경북 사투리",
+    "vi_hint": "một chút, một ít"
+  },
+  {
+    "id": "dia_07",
+    "term": "디비소",
+    "category": "dialect",
+    "crops": ["사과", "마늘", "자두", "복숭아", "기타"],
+    "aliases": ["디비소", "디비라", "디벼", "디비고", "뒤집으소", "뒤집어"],
+    "standard_ko": "위아래나 안팎을 뒤집으세요",
+    "meaning_ko": "과일·마늘·반사필름·상자 등의 면을 반대로 뒤집어 놓으라는 경북 사투리",
+    "vi_hint": "lật ngược lại (mặt trên xuống dưới)"
+  },
+  {
+    "id": "dia_08",
+    "term": "가마이",
+    "category": "dialect",
+    "crops": ["사과", "마늘", "자두", "복숭아", "기타"],
+    "aliases": ["가마이", "가마이 놔두소", "가마이 두소", "가만히 놔둬"],
+    "standard_ko": "건드리지 말고 그대로 두세요",
+    "meaning_ko": "움직이거나 손대지 말고 현재 상태 그대로 유지하라는 경북 사투리",
+    "vi_hint": "để yên nguyên chỗ đó, đừng chạm vào"
+  },
+  {
+    "id": "dia_09",
+    "term": "치우소",
+    "category": "dialect",
+    "crops": ["사과", "마늘", "자두", "복숭아", "기타"],
+    "aliases": ["치우소", "치아라", "치우라", "치아소", "치워주이소", "정리하소"],
+    "standard_ko": "정리하여 한쪽으로 치우세요",
+    "meaning_ko": "잘라낸 가지·잡초·빈 상자 등을 통로에서 빼내 지정된 곳에 정리하라는 경북 사투리",
+    "vi_hint": "dọn dẹp, cất đi sang một bên cho gọn"
+  },
+  {
+    "id": "dia_10",
+    "term": "마이",
+    "category": "dialect",
+    "crops": ["사과", "마늘", "자두", "복숭아", "기타"],
+    "aliases": ["마이", "마이주이소", "마이따소", "억수로", "만히"],
+    "standard_ko": "많이·매우",
+    "meaning_ko": "수량이나 정도가 크다는 뜻의 경북 사투리",
+    "vi_hint": "nhiều, rất nhiều"
+  },
+  {
+    "id": "dia_11",
+    "term": "고마",
+    "category": "dialect",
+    "crops": ["사과", "마늘", "자두", "복숭아", "기타"],
+    "aliases": ["고마", "고마하소", "고마해라", "그마", "이제 고마"],
+    "standard_ko": "그만하고 멈추세요",
+    "meaning_ko": "진행하던 작업을 중단하거나 쉬라는 경북 사투리",
+    "vi_hint": "dừng lại, thôi không làm nữa"
+  },
+  {
+    "id": "dia_12",
+    "term": "이랑",
+    "category": "dialect",
+    "crops": ["마늘", "기타"],
+    "aliases": ["이랑", "두둑", "한 줄", "이 줄", "골 사이"],
+    "standard_ko": "이랑(작물을 심은 높은 흙 줄)",
+    "meaning_ko": "밭에서 작물을 심기 위해 길게 높여 놓은 줄(두둑)을 가리키는 현장 표현",
+    "vi_hint": "luống đất trồng cây (hàng cây cao)"
+  }
+]

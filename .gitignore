@@ -1,3 +1,6 @@
+# Local legacy backup
+_legacy_voice_chat/
+
 # Python
 __pycache__/
 *.py[cod]
@@ -5,16 +8,15 @@ __pycache__/
 .venv/
 venv/
 env/
+.pytest_cache/
+
+# Node
+node_modules/
 
 # Environment / secrets
 .env
 
-# Runtime data & tool workspace
-data/*.json
-workspace/*
-!workspace/.gitkeep
-
-# Logs & temp audio
+# Logs & temporary audio files
 *.log
 *.wav
 *.webm

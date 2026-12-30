@@ -1,0 +1,491 @@
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+import wave
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+import av
+import httpx
+import numpy as np
+
+# 빠른 로컬 검증을 위해 캐시된 base/cpu 설정을 기본값으로 사용
+os.environ.setdefault("WHISPER_MODEL", "base")
+os.environ.setdefault("WHISPER_DEVICE", "cpu")
+os.environ.setdefault("WHISPER_COMPUTE_TYPE", "int8")
+os.environ.setdefault("MAX_AUDIO_MB", "2")
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from app.config import settings  # noqa: E402
+from app.guardrail import (  # noqa: E402
+    enforce_safety_guardrail,
+    find_missing_numbers,
+    normalize_korean_unit_numbers,
+    scan_risk_inputs,
+)
+from app.llm import LLMTimeoutError, llm_service, parse_json_object  # noqa: E402
+from app.main import app  # noqa: E402
+from app.rag import knowledge_base  # noqa: E402
+from app.stt import STTService, decode_audio_bytes, stt_service  # noqa: E402
+from app.tts import tts_service  # noqa: E402
+
+
+def _make_wav_bytes(samples: np.ndarray, sample_rate: int = 16000) -> bytes:
+    pcm16 = np.clip(samples * 32767.0, -32768, 32767).astype(np.int16)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm16.tobytes())
+    return buf.getvalue()
+
+
+def _transcode_to_webm(wav_bytes: bytes) -> bytes:
+    in_buf = io.BytesIO(wav_bytes)
+    out_buf = io.BytesIO()
+    try:
+        in_container = av.open(in_buf, mode="r", metadata_errors="ignore")
+    except TypeError:
+        in_buf.seek(0)
+        in_container = av.open(in_buf, mode="r")
+
+    with in_container:
+        with av.open(out_buf, mode="w", format="webm") as out_container:
+            out_stream = out_container.add_stream("libopus", rate=48000)
+            resampler = av.audio.resampler.AudioResampler(
+                format=out_stream.format or "fltp",
+                layout="mono",
+                rate=48000,
+            )
+            for frame in in_container.decode(audio=0):
+                frame.pts = None
+                for rframe in resampler.resample(frame):
+                    for packet in out_stream.encode(rframe):
+                        out_container.mux(packet)
+            for rframe in resampler.resample(None):
+                for packet in out_stream.encode(rframe):
+                    out_container.mux(packet)
+            for packet in out_stream.encode(None):
+                out_container.mux(packet)
+    return out_buf.getvalue()
+
+
+def _build_speech_wav() -> tuple[bytes, bool]:
+    env_sample = os.getenv("TEST_SPEECH_AUDIO_PATH", "/tmp/test_ko.aiff")
+    if env_sample and Path(env_sample).is_file() and Path(env_sample).stat().st_size > 10000:
+        pcm = decode_audio_bytes(Path(env_sample).read_bytes(), sampling_rate=16000)
+        if len(pcm) > 8000:
+            return _make_wav_bytes(pcm, sample_rate=16000), True
+
+    say_bin = shutil.which("say")
+    if say_bin:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            aiff_path = Path(tmpdir) / "speech.aiff"
+            res = subprocess.run(
+                [say_bin, "-v", "Yuna", "사과밭 적과할 때 중심과 하나만 남기고 따주세요", "-o", str(aiff_path)],
+                capture_output=True,
+                timeout=15,
+            )
+            if res.returncode == 0 and aiff_path.exists() and aiff_path.stat().st_size > 10000:
+                pcm = decode_audio_bytes(aiff_path.read_bytes(), sampling_rate=16000)
+                if len(pcm) > 8000:
+                    return _make_wav_bytes(pcm, sample_rate=16000), True
+
+    t = np.linspace(0, 1.2, int(16000 * 1.2), endpoint=False)
+    tone = (0.25 * np.sin(2 * np.pi * 440 * t)).astype(np.float32)
+    return _make_wav_bytes(tone), False
+
+
+def test_rag_hybrid_search() -> None:
+    # 1. STT 오타/별칭(적가, 중심가) + 경북 사투리(냉기소, 단디)
+    hits_apple = knowledge_base.search_agri_terms("적가할 때 중심가만 냉기소 단디 따주이소", crop="사과", top_k=6)
+    terms_apple = {h.item["term"] for h in hits_apple}
+    assert "적과" in terms_apple, terms_apple
+    assert "중심과" in terms_apple, terms_apple
+    assert "냉기소" in terms_apple, terms_apple
+    assert "단디" in terms_apple, terms_apple
+
+    # 2. 오역 위험 농사 다의어 4종 모두 검색 검증
+    for query, expected_term, crop in [
+        ("사과나무 꽃눈 눈 따기 해주세요", "눈 따기", "사과"),
+        ("마늘밭 골 타다 물길 내라", "골 타다", "마늘"),
+        ("농약 물에 타서 치다", "타서 치다", "사과"),
+        ("이랑 잡초 좀 매고 가세요", "매다", "마늘"),
+        ("마늘쫑 뽑기 하고 콘티상자에 담아", "마늘종 뽑기", "마늘"),
+    ]:
+        hits = knowledge_base.search_agri_terms(query, crop=crop, top_k=5)
+        found_terms = {h.item["term"] for h in hits}
+        assert expected_term in found_terms, f"Expected '{expected_term}' for '{query}', got {found_terms}"
+
+    # 3. 공공 안전 매뉴얼 RAG + 출처 확인
+    safe_hits = knowledge_base.search_safety_manuals("농약이 손에 묻었는데 어떻게 해요?", top_k=2)
+    assert safe_hits, "Expected safety manual hit"
+    assert "15분" in safe_hits[0].item["guideline_ko"]
+    assert "농촌진흥청" in safe_hits[0].item["source"]
+
+    # 4. STT initial_prompt 동적 생성 (ko / vi 분기)
+    prompt_ko = knowledge_base.build_stt_initial_prompt(crop="마늘", speaker="farmer")
+    prompt_vi = knowledge_base.build_stt_initial_prompt(crop="사과", speaker="worker")
+    assert "마늘" in prompt_ko and "단디" in prompt_ko
+    assert "tỉa quả" in prompt_vi
+    print("[PASS] 1. RAG 하이브리드 검색 (사투리·전문용어·다의어 4종·안전 매뉴얼 출처·STT 힌트)")
+
+
+def test_guardrail_rules() -> None:
+    # 1. 한글 배율 수사 보정 (오백배 -> 500배, 천배 -> 1000배, 십오분 -> 15분)
+    norm, converted = normalize_korean_unit_numbers("농약은 오백배나 천배로 희석하고 십오분 씻으세요")
+    assert "500배" in norm and "1000배" in norm and "15분" in norm, (norm, converted)
+
+    # 2. 입력 강제 트리거 (LLM이 is_risk=False로 오판해도 코드에서 강제 True)
+    alert_forced = enforce_safety_guardrail(
+        source_text="농약은 오백배로 타서 치고 15분 안에 끝내세요.",
+        normalized_ko="농약을 500배로 희석하여 살포하고 15분 안에 끝내세요.",
+        translated_text="Pha loãng thuốc trừ sâu 500 lần và làm xong trong 15 phút.",
+        target_lang="vi",
+        llm_safety_alert={"is_risk": False, "category": "none"},
+    )
+    assert alert_forced.is_risk is True
+    assert alert_forced.require_confirm is True
+    assert alert_forced.category == "pesticide"
+    assert "농촌진흥청" in alert_forced.warning_ko
+    assert "누락" not in alert_forced.warning_ko
+
+    # 3. 번역문 숫자 누락 감지 (500 보존, 15 누락)
+    missing = find_missing_numbers("500배 희석 후 15분 세척", "Pha loãng 500 lần rồi rửa sạch.")
+    assert missing == ["15"], missing
+
+    alert_missing = enforce_safety_guardrail(
+        source_text="농약은 500배로 희석하고 손에 묻으면 15분 동안 씻으세요.",
+        normalized_ko="농약을 500배로 희석하고 손에 묻으면 15분 동안 씻으세요.",
+        translated_text="Pha thuốc trừ sâu 500 lần và rửa tay sạch.",
+        target_lang="vi",
+        llm_safety_alert={"is_risk": True, "category": "pesticide"},
+    )
+    assert alert_missing.is_risk is True
+    assert alert_missing.require_confirm is True
+    assert "15" in alert_missing.warning_ko and "누락" in alert_missing.warning_ko
+    assert "15" in alert_missing.warning_target
+
+    # 4. 베트남어 근로자 발화 역방향 위험 감지 (한국어 번역문 기준 포함)
+    vi_scan = scan_risk_inputs("Thuốc trừ sâu dính vào tay tôi rồi.", "농약이 손에 묻었습니다.")
+    assert vi_scan.is_risk is True and vi_scan.category == "emergency"
+
+    # 5. 안전 일반 대화 (키 구조 고정, is_risk=False)
+    alert_safe = enforce_safety_guardrail(
+        source_text="오늘 날씨 좋네요, 쉬엄쉬엄 하세요.",
+        normalized_ko="오늘 날씨가 좋습니다. 천천히 쉬면서 하세요.",
+        translated_text="Hôm nay thời tiết đẹp, hãy làm từ từ và nghỉ ngơi nhé.",
+        target_lang="vi",
+        llm_safety_alert=None,
+    )
+    assert alert_safe.model_dump() == {
+        "is_risk": False,
+        "category": "none",
+        "detected_values": [],
+        "warning_ko": "",
+        "warning_target": "",
+        "require_confirm": False,
+    }
+    print("[PASS] 2. 규칙 기반 안전 가드레일 (한글 수사 보정·강제 트리거·숫자 누락 감지·베트남어 역감지)")
+
+
+def test_json_parser() -> None:
+    parsed = parse_json_object('앞 설명\n```json\n{"normalized_ko": "적과하세요", "translated_text": "Tỉa quả"}\n```\n뒤 설명')
+    assert parsed["normalized_ko"] == "적과하세요"
+    print("[PASS] 3. LLM JSON 복구 파서")
+
+
+async def test_audio_and_api_integration() -> None:
+    speech_wav, is_real_speech = _build_speech_wav()
+    speech_webm = _transcode_to_webm(speech_wav)
+    silence_wav = _make_wav_bytes(np.zeros(16000, dtype=np.float32))
+
+    # PyAV 디코딩 단독 검증
+    pcm = decode_audio_bytes(speech_webm, sampling_rate=16000)
+    assert len(pcm) > 4000
+
+    # edge-tts 오프라인/실패 시 무음 WAV base64 자동 폴백 검증 (500 중단 방지)
+    with patch.object(tts_service, "_synthesize_once", side_effect=RuntimeError("Network down")):
+        fallback_uri = await tts_service.synthesize_base64("테스트 음성", lang="vi")
+        assert fallback_uri.startswith("data:audio/wav;base64,"), fallback_uri[:40]
+    print("[PASS] 4. PyAV WebM/WAV 디코딩 및 edge-tts 오프라인 무음 WAV 폴백")
+
+    # LLM 모킹 (Ollama 미가동 샌드박스에서도 전체 API 스키마·흐름 검증)
+    assert settings.ollama_model == "gemma3:12b", settings.ollama_model
+
+    async def fake_health():
+        return {"reachable": True, "model": settings.ollama_model, "model_available": True, "status": "ready"}
+
+    async def fake_chat_json(messages, temperature=0.1):
+        sys_msg = messages[0]["content"]
+        usr_msg = messages[1]["content"]
+        if "오늘의 작업노트" in sys_msg:
+            return {
+                "title_ko": "사과밭 열매솎기(적과) 작업 지시",
+                "title_vi": "Hướng dẫn tỉa quả táo",
+                "tasks": [
+                    {"step": 1, "text_ko": "중심과 1개만 남기기", "text_vi": "Chỉ giữ lại 1 quả lớn nhất ở giữa"},
+                    {"step": 2, "text_ko": "적과가위로 나머지 제거", "text_vi": "Dùng kéo tỉa bỏ các quả còn lại"},
+                ],
+                "tools_ko": ["적과가위", "콘티상자"],
+                "tools_vi": ["Kéo tỉa quả", "Thùng nhựa"],
+                "cautions_ko": ["중심과 상처 주의"],
+                "cautions_vi": ["Tránh làm hỏng quả chính"],
+                "done_criteria_ko": "지정 줄 중심과 1개씩만 남으면 완료",
+                "done_criteria_vi": "Mỗi cành chỉ còn 1 quả chính là hoàn thành",
+            }
+        if "일손 요청서" in sys_msg:
+            if "아침 8시" in usr_msg:
+                return {
+                    "updated_slots": {
+                        "date": "내일 (10월 31일)",
+                        "location": "의성군 안계면",
+                        "crop": "사과",
+                        "headcount": 3,
+                        "work_time": "08:00~17:00",
+                        "experience_level": "초보 가능",
+                    },
+                    "reply_text": "모든 조건이 접수되었습니다. 추천 인력 3명을 확인하세요.",
+                }
+            return {
+                "updated_slots": {
+                    "date": "내일 (10월 31일)",
+                    "location": "의성군 안계면",
+                    "crop": "사과",
+                    "headcount": 3,
+                    "work_time": None,
+                    "experience_level": None,
+                },
+                "reply_text": "네, 내일 안계면 사과밭 3명 확인했습니다. 작업 시간과 숙련도 필요 여부를 말씀해 주세요.",
+            }
+        # 양방향 통역
+        if "농가 한국어 발화" in usr_msg:
+            assert "사과" in usr_msg
+            return {
+                "normalized_ko": "이 줄의 사과 열매솎기 시 중심과 1개만 남기고 나머지 열매는 꼼꼼히 따세요. 농약은 500배로 희석해 살포하세요.",
+                "translated_text": "Ở hàng này, khi tỉa quả táo chỉ giữ lại 1 quả lớn nhất ở giữa. Thuốc trừ sâu pha loãng 500 lần rồi phun.",
+                "korean_summary": "중심과 1개 유지 적과 + 농약 500배 희석 살포",
+                "action_guide": ["중심과 1개만 남기기", "농약 500배 희석 후 보호구 착용 살포"],
+                "terms_explained": [{"term": "적과", "meaning": "열매솎기 작업"}],
+                # LLM이 실수로 False를 주더라도 가드레일이 True로 강제 덮어쓰는지 검증
+                "safety_alert": {"is_risk": False, "category": "none"},
+            }
+        return {
+            "normalized_ko": "농약이 손에 묻었는데 어떻게 해야 합니까?",
+            "translated_text": "농약이 손에 묻었는데 어떻게 해야 합니까?",
+            "korean_summary": "근로자 농약 피부 접촉 응급 문의",
+            "action_guide": ["흐르는 물과 비누로 15분 이상 세척 안내"],
+            "terms_explained": [],
+            "safety_alert": {"is_risk": False, "category": "none"},
+        }
+
+    # 로컬 캐시 faster-whisper 인식 확인 (있을 때 실제 호출, 없으면 모킹)
+    captured_stt_args: list[tuple[str, str | None]] = []
+    orig_transcribe = stt_service.transcribe_bytes
+
+    def spy_transcribe(raw_bytes: bytes, language: str = "ko", initial_prompt: str | None = None):
+        captured_stt_args.append((language, initial_prompt))
+        return orig_transcribe(raw_bytes, language=language, initial_prompt=initial_prompt)
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        with (
+            patch.object(llm_service, "check_health", side_effect=fake_health),
+            patch.object(llm_service, "chat_json", side_effect=fake_chat_json),
+            patch.object(tts_service, "_synthesize_once", side_effect=RuntimeError("Offline sandbox")),
+            patch.object(stt_service, "transcribe_bytes", side_effect=spy_transcribe),
+        ):
+            # 1. 루트 테스트 페이지 및 CORS 헤더
+            r_idx = await client.get("/")
+            assert r_idx.status_code == 200 and "오늘밭 AI" in r_idx.text
+            assert (await client.get("/static/app.js")).status_code == 200
+
+            # 2. GET /api/health
+            r_health = await client.get("/api/health", headers={"Origin": "http://localhost:5173"})
+            assert r_health.status_code == 200
+            assert r_health.headers.get("access-control-allow-origin") == "*"
+            h_body = r_health.json()
+            assert h_body["status"] == "ok" and set(h_body["models"].keys()) == {"stt", "llm", "tts"}
+
+            # 3. POST /api/translate-voice (text_override: 농가)
+            r_tr = await client.post(
+                "/api/translate-voice",
+                data={
+                    "speaker": "farmer",
+                    "crop": "사과",
+                    "context": "",
+                    "text_override": "이 줄은 적과할 때 중심과 하나만 냉기소 단디 따주세요. 농약은 오백배로 타서 치고요.",
+                },
+            )
+            assert r_tr.status_code == 200, r_tr.text
+            tr_body = r_tr.json()
+            expected_keys = {
+                "message_id", "speaker", "source_lang", "target_lang", "source_text",
+                "normalized_ko", "translated_text", "korean_summary", "action_guide",
+                "terms_explained", "safety_alert", "audio_base64",
+            }
+            assert set(tr_body.keys()) == expected_keys
+            assert tr_body["safety_alert"]["is_risk"] is True
+            assert tr_body["safety_alert"]["require_confirm"] is True
+            assert tr_body["audio_base64"].startswith("data:audio/wav;base64,")
+
+            # 4. POST /api/translate-voice (text_override: 근로자 베트남어 -> 역방향 응급 감지)
+            r_tr_vi = await client.post(
+                "/api/translate-voice",
+                data={
+                    "speaker": "worker",
+                    "crop": "사과",
+                    "text_override": "Thuốc trừ sâu dính vào tay tôi rồi!",
+                },
+            )
+            assert r_tr_vi.status_code == 200
+            vi_body = r_tr_vi.json()
+            assert vi_body["source_lang"] == "vi" and vi_body["target_lang"] == "ko"
+            assert vi_body["safety_alert"]["is_risk"] is True
+            assert vi_body["safety_alert"]["category"] == "emergency"
+
+            # 5. POST /api/translate-voice (실제 WebM 오디오 + 무음 에러 코드 확인)
+            r_sil = await client.post(
+                "/api/translate-voice",
+                files={"audio": ("silence.wav", silence_wav, "audio/wav")},
+                data={"speaker": "farmer", "crop": "사과"},
+            )
+            assert r_sil.status_code == 400
+            assert r_sil.json()["error_code"] == "STT_EMPTY_AUDIO"
+
+            if is_real_speech:
+                r_audio = await client.post(
+                    "/api/translate-voice",
+                    files={"audio": ("rec.webm", speech_webm, "audio/webm")},
+                    data={"speaker": "farmer", "crop": "사과"},
+                )
+                assert r_audio.status_code == 200, r_audio.text
+                assert captured_stt_args[-1][0] == "ko"
+                assert "적과" in (captured_stt_args[-1][1] or "")
+
+            # 6. POST /api/work-note
+            r_note = await client.post(
+                "/api/work-note",
+                json={
+                    "crop": "사과",
+                    "messages": [
+                        {
+                            "speaker": "farmer",
+                            "source_text": tr_body["source_text"],
+                            "translated_text": tr_body["translated_text"],
+                        }
+                    ],
+                },
+            )
+            assert r_note.status_code == 200, r_note.text
+            note_body = r_note.json()
+            expected_note_keys = {
+                "note_id", "crop", "title_ko", "title_vi", "tasks",
+                "tools_ko", "tools_vi", "cautions_ko", "cautions_vi",
+                "done_criteria_ko", "done_criteria_vi", "tts_summary_base64",
+            }
+            assert set(note_body.keys()) == expected_note_keys
+            assert len(note_body["tasks"]) == 2
+            assert note_body["tts_summary_base64"].startswith("data:audio/wav;base64,")
+
+            # 7. POST /api/job-request (1턴 미완료 -> 2턴 완료 + 상위 3명 추천)
+            init_slots = json.dumps({
+                "date": None, "location": None, "crop": None,
+                "headcount": None, "work_time": None, "experience_level": None,
+            })
+            r_job1 = await client.post(
+                "/api/job-request",
+                data={"current_slots": init_slots, "text_override": "내일 안계면 사과밭에 세 명 보내줘"},
+            )
+            assert r_job1.status_code == 200, r_job1.text
+            j1 = r_job1.json()
+            assert j1["is_completed"] is False
+            assert j1["missing_fields"] == ["work_time", "experience_level"]
+            assert j1["recommended_workers"] == []
+
+            r_job2 = await client.post(
+                "/api/job-request",
+                data={
+                    "current_slots": json.dumps(j1["updated_slots"], ensure_ascii=False),
+                    "text_override": "아침 8시부터 오후 5시까지고 초보도 괜찮아",
+                },
+            )
+            assert r_job2.status_code == 200, r_job2.text
+            j2 = r_job2.json()
+            assert j2["is_completed"] is True
+            assert j2["missing_fields"] == []
+            assert len(j2["recommended_workers"]) == 3
+            scores = [w["match_score"] for w in j2["recommended_workers"]]
+            assert scores == sorted(scores, reverse=True)
+
+            # 8. LLM 타임아웃 공통 에러 형식 확인
+            with patch.object(llm_service, "chat_json", side_effect=LLMTimeoutError("응답 시간 초과")):
+                r_to = await client.post(
+                    "/api/translate-voice",
+                    data={"speaker": "farmer", "crop": "사과", "text_override": "테스트"},
+                )
+                assert r_to.status_code == 504
+                assert r_to.json()["error_code"] == "LLM_TIMEOUT"
+
+    # 9. CUDA DLL 추론 오류 -> CPU int8 자동 폴백 확인
+    if is_real_speech:
+        fb_stt = STTService()
+        fb_stt._model = stt_service._model
+        fb_stt._resolved_device = "cuda"
+        fb_stt._resolved_compute_type = "float16"
+        orig_run = fb_stt._run_transcribe_locked
+        calls = 0
+
+        def flaky_cuda(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise RuntimeError("Library cublas64_12.dll is not found")
+            return orig_run(*args, **kwargs)
+
+        with patch.object(fb_stt, "_run_transcribe_locked", side_effect=flaky_cuda):
+            res = fb_stt.transcribe_bytes(speech_webm, language="ko", initial_prompt="사과, 적과, 중심과")
+            assert res.text != ""
+            assert fb_stt.status()["device"] == "cpu"
+            assert fb_stt.status()["compute_type"] == "int8"
+
+    print("[PASS] 5. API 4종 E2E 스키마·멀티턴 접수·CORS·에러 형식·CUDA 폴백 통합 검증")
+
+
+class BackendTestSuite(unittest.TestCase):
+    def test_rag_hybrid_search(self) -> None:
+        test_rag_hybrid_search()
+
+    def test_guardrail_rules(self) -> None:
+        test_guardrail_rules()
+
+    def test_json_parser(self) -> None:
+        test_json_parser()
+
+    def test_audio_and_api_integration(self) -> None:
+        asyncio.run(test_audio_and_api_integration())
+
+
+async def main() -> None:
+    test_rag_hybrid_search()
+    test_guardrail_rules()
+    test_json_parser()
+    await test_audio_and_api_integration()
+    print("\nALL_BACKEND_TESTS_PASSED")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

@@ -3,299 +3,119 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>음성 AI 에이전트 시연</title>
-  <link rel="stylesheet" href="/static/styles.css?v=10" />
+  <title>오늘밭 AI — 온프레미스 음성대화 테스트 콘솔</title>
+  <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
   <div class="app-shell">
     <header class="app-header">
-      <div class="brand">
-        <div class="brand-dot" aria-hidden="true"></div>
-        <div>
-          <h1>음성 AI 에이전트</h1>
-          <p class="subtitle">Whisper STT · Qwen2.5 Tool Agent · Neural TTS</p>
-        </div>
+      <div>
+        <h1>오늘밭 AI</h1>
+        <p class="subtitle">의성군 특화 로컬 음성대화 백엔드 테스트 콘솔</p>
       </div>
-
-      <div class="header-actions">
-        <div class="status-group" aria-live="polite">
-          <span id="sttBadge" class="status-badge pending" title="음성인식 모델 상태">STT 확인 중</span>
-          <span id="llmBadge" class="status-badge pending" title="대화 모델 상태">LLM 확인 중</span>
-        </div>
-        <select id="voiceSelect" class="voice-select" aria-label="캐릭터 목소리 선택" title="캐릭터 목소리 선택">
-          <option value="sunhi">목소리: 선희 (자연스러운 여성)</option>
-          <option value="injoon">목소리: 인준 (차분한 남성)</option>
-          <option value="brian">목소리: 브라이언 (부드러운 남성)</option>
-          <option value="ava">목소리: 아바 (감성 대화형 여성)</option>
-        </select>
-        <button id="ttsToggleBtn" class="ghost-btn active-toggle" type="button" aria-pressed="true" title="음성 답변 켜기/끄기">음성 켜짐</button>
-        <button id="pullLlmBtn" class="ghost-btn hidden" type="button" title="Ollama에 대화 모델 다운로드">LLM 모델 설치</button>
-        <button id="preloadBtn" class="ghost-btn" type="button" title="첫 음성인식 지연 줄이기">모델 미리 로드</button>
-        <button id="todoToggleBtn" class="ghost-btn active-toggle" type="button" aria-expanded="true">일정 (0)</button>
-        <button id="downloadTxtBtn" class="ghost-btn" type="button" title="현재까지의 대화 내용을 내 컴퓨터에 .txt로 저장">대화 저장 (.txt)</button>
-        <button id="historyToggleBtn" class="ghost-btn" type="button" aria-expanded="false">대화 기록 (0)</button>
-        <button id="clearBtn" class="ghost-btn" type="button">대화 초기화</button>
+      <div class="status-pills" id="healthPills">
+        <span class="pill pill-muted" id="pillStt">STT · 확인중</span>
+        <span class="pill pill-muted" id="pillLlm">LLM · 확인중</span>
+        <span class="pill pill-muted" id="pillTts">TTS · 확인중</span>
       </div>
     </header>
 
-    <div class="workspace-body">
-      <!-- 좌측 접이식 실시간 일정 리스트 패널 -->
-      <aside id="todoPanel" class="todo-panel" aria-label="실시간 일정 리스트">
-        <div class="todo-panel-header">
-          <div class="todo-title-wrap">
-            <h3>일정 리스트</h3>
-            <span id="todoCountBadge" class="todo-count-badge">0</span>
-          </div>
-          <div class="todo-header-btns">
-            <button id="refreshTodosBtn" class="icon-ghost-btn" type="button" title="일정 새로고침">새로고침</button>
-            <button id="collapseTodoBtn" class="icon-ghost-btn" type="button" title="일정 패널 접기">접기</button>
+    <nav class="tabs" role="tablist">
+      <button class="tab-btn active" data-tab="translate" type="button">양방향 통역</button>
+      <button class="tab-btn" data-tab="worknote" type="button">작업노트</button>
+      <button class="tab-btn" data-tab="jobrequest" type="button">말로 일손 접수</button>
+    </nav>
+
+    <!-- 1. 양방향 통역 -->
+    <section class="panel active" id="panel-translate">
+      <div class="controls-row">
+        <label class="field">
+          <span>작목</span>
+          <select id="cropSelect">
+            <option value="사과">사과</option>
+            <option value="마늘">마늘</option>
+            <option value="자두">자두</option>
+            <option value="복숭아">복숭아</option>
+            <option value="기타">기타</option>
+          </select>
+        </label>
+        <div class="field">
+          <span>화자 선택</span>
+          <div class="speaker-toggle">
+            <button type="button" class="spk-btn active" data-speaker="farmer">농가 (한국어)</button>
+            <button type="button" class="spk-btn" data-speaker="worker">근로자 (Tiếng Việt)</button>
           </div>
         </div>
-        <form id="todoAddForm" class="todo-add-form" autocomplete="off">
-          <input
-            id="todoTitleInput"
-            class="todo-input"
-            type="text"
-            maxlength="200"
-            placeholder="새 일정 제목..."
-            aria-label="새 일정 제목"
-            required
-          />
-          <div class="todo-add-row">
-            <input
-              id="todoDueInput"
-              class="todo-input todo-due-input"
-              type="text"
-              maxlength="100"
-              placeholder="기한/시간 (선택)"
-              aria-label="일정 기한"
-            />
-            <button id="todoAddBtn" class="todo-add-btn" type="submit">추가</button>
-          </div>
-        </form>
-        <p class="todo-hint">직접 추가하거나 음성으로 "내일 3시 회의 추가해줘"처럼 말해보세요.</p>
-        <div id="todoList" class="todo-list" aria-live="polite"></div>
-      </aside>
+      </div>
 
-      <!-- 중앙 캐릭터 & 실시간 도구 실행 & 대사 스테이지 -->
-      <main class="stage" aria-live="polite">
-        <!-- 상시 노출: 현재 탑재된 에이전트 기능 요약 바 -->
-        <section class="capability-bar" aria-label="탑재된 주요 기능">
-          <span class="cap-chip" title="RTX GPU Whisper 음성인식 + 4종 한국어 뉴럴 TTS">
-            <span class="cap-dot voice" aria-hidden="true"></span>음성 대화 · 뉴럴 TTS
-          </span>
-          <span class="cap-chip" title="실시간 한국 날짜·시각 확인 및 DuckDuckGo 웹 검색">
-            <span class="cap-dot web" aria-hidden="true"></span>실시간 시각 · 웹 검색
-          </span>
-          <span class="cap-chip" title="음성 명령 & 좌측 패널 실시간 일정 추가·완료·삭제">
-            <span class="cap-dot todo" aria-hidden="true"></span>일정 CRUD 연동
-          </span>
-          <span class="cap-chip" title="서버 파일 생성 없이 내 컴퓨터로 대화 기록 .txt 다운로드">
-            <span class="cap-dot file" aria-hidden="true"></span>대화 TXT 다운로드
-          </span>
-          <button id="guideToggleBtn" class="cap-guide-btn" type="button" aria-expanded="true">기능 카드 접기</button>
-        </section>
-
-        <div id="userSpeechPill" class="user-speech-pill hidden">
-          <span class="pill-tag">내 목소리</span>
-          <span id="lastUserText" class="pill-text"></span>
-        </div>
-
-        <section id="characterStage" class="character-stage state-idle" data-state="idle">
-          <div id="auraOuter" class="character-aura outer" aria-hidden="true"></div>
-          <div id="auraInner" class="character-aura inner" aria-hidden="true"></div>
-
-          <button id="characterAvatarBtn" class="character-avatar-btn" type="button" title="클릭하여 말하기 시작/종료" aria-label="AI 캐릭터에게 말걸기">
-            <svg class="character-svg" viewBox="0 0 240 240" width="156" height="156" role="img" aria-label="AI 캐릭터 아바타">
-              <defs>
-                <linearGradient id="bodyGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" stop-color="#e0f2fe" />
-                  <stop offset="55%" stop-color="#bae6fd" />
-                  <stop offset="100%" stop-color="#7dd3fc" />
-                </linearGradient>
-                <linearGradient id="visorGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-                  <stop offset="0%" stop-color="#0f172a" />
-                  <stop offset="100%" stop-color="#1e293b" />
-                </linearGradient>
-                <linearGradient id="earGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" stop-color="#3b82f6" />
-                  <stop offset="100%" stop-color="#6366f1" />
-                </linearGradient>
-                <filter id="softGlow" x="-25%" y="-25%" width="150%" height="150%">
-                  <feGaussianBlur stdDeviation="4" result="blur" />
-                  <feMerge>
-                    <feMergeNode in="blur" />
-                    <feMergeNode in="SourceGraphic" />
-                  </feMerge>
-                </filter>
-              </defs>
-
-              <ellipse class="char-shadow" cx="120" cy="216" rx="52" ry="9" fill="rgba(15, 23, 42, 0.55)" />
-
-              <g class="char-float">
-                <line x1="120" y1="36" x2="120" y2="56" stroke="#93c5fd" stroke-width="5" stroke-linecap="round" />
-                <circle class="antenna-tip" cx="120" cy="30" r="9" fill="#38bdf8" filter="url(#softGlow)" />
-
-                <rect class="ear-pod" x="26" y="96" width="22" height="48" rx="11" fill="url(#earGrad)" />
-                <rect class="ear-pod" x="192" y="96" width="22" height="48" rx="11" fill="url(#earGrad)" />
-
-                <path d="M88 172 C88 198, 152 198, 152 172 Z" fill="url(#bodyGrad)" />
-                <circle cx="120" cy="183" r="6" class="chest-core" fill="#38bdf8" filter="url(#softGlow)" />
-                <ellipse class="hand-left" cx="66" cy="172" rx="12" ry="9" transform="rotate(-18 66 172)" fill="url(#bodyGrad)" />
-                <ellipse class="hand-right" cx="174" cy="172" rx="12" ry="9" transform="rotate(18 174 172)" fill="url(#bodyGrad)" />
-
-                <rect x="42" y="54" width="156" height="122" rx="56" fill="url(#bodyGrad)" stroke="rgba(255,255,255,0.65)" stroke-width="2.5" />
-                <rect x="58" y="74" width="124" height="84" rx="36" fill="url(#visorGrad)" stroke="rgba(125, 211, 252, 0.35)" stroke-width="2" />
-                <path d="M78 82 Q120 77 162 82" stroke="rgba(255,255,255,0.16)" stroke-width="3" stroke-linecap="round" fill="none" />
-
-                <ellipse class="cheek" cx="76" cy="130" rx="8" ry="4.5" fill="rgba(244, 114, 182, 0.45)" />
-                <ellipse class="cheek" cx="164" cy="130" rx="8" ry="4.5" fill="rgba(244, 114, 182, 0.45)" />
-
-                <g class="eyes-default">
-                  <ellipse class="eye" cx="93" cy="112" rx="9" ry="12" fill="#38bdf8" filter="url(#softGlow)" />
-                  <circle cx="96" cy="108" r="3" fill="#e0f2fe" />
-                  <ellipse class="eye" cx="147" cy="112" rx="9" ry="12" fill="#38bdf8" filter="url(#softGlow)" />
-                  <circle cx="150" cy="108" r="3" fill="#e0f2fe" />
-                </g>
-
-                <g class="eyes-happy">
-                  <path d="M82 114 Q93 100 104 114" stroke="#38bdf8" stroke-width="5" stroke-linecap="round" fill="none" filter="url(#softGlow)" />
-                  <path d="M136 114 Q147 100 158 114" stroke="#38bdf8" stroke-width="5" stroke-linecap="round" fill="none" filter="url(#softGlow)" />
-                </g>
-
-                <path class="mouth-idle" d="M108 134 Q120 142 132 134" stroke="#38bdf8" stroke-width="3.5" stroke-linecap="round" fill="none" />
-                <circle class="mouth-listening" cx="120" cy="135" r="7" fill="#fb7185" filter="url(#softGlow)" />
-                <rect class="mouth-thinking" x="108" y="133" width="24" height="4" rx="2" fill="#fbbf24" />
-                <path class="mouth-speaking" d="M105 131 Q120 147 135 131 Z" fill="#38bdf8" filter="url(#softGlow)" />
-              </g>
-            </svg>
-          </button>
-
-          <div id="characterStateText" class="character-state-text">대기 중 · 마이크를 눌러 말을 걸어보세요</div>
-        </section>
-
-        <!-- 현재 턴의 실시간 도구 실행 카드 피드 (클릭 시 입출력 상세 펼침) -->
-        <section id="liveToolFeed" class="live-tool-feed hidden" aria-label="도구 실행 상태"></section>
-
-        <!-- 캐릭터 대사 말풍선 카드 & 기능 안내 쇼케이스 -->
-        <section class="character-dialogue-card" aria-live="polite">
-          <div id="latestReplyBox" class="latest-reply-box hidden">
-            <div id="latestReplyText" class="latest-reply-text"></div>
-            <div class="reply-footer">
-              <span id="latestReplyMeta" class="latest-reply-meta"></span>
-              <button id="replayTtsBtn" class="mini-audio-btn" type="button">다시 듣기</button>
-            </div>
-          </div>
-
-          <div id="emptyState" class="empty-state feature-showcase">
-            <div class="showcase-header">
-              <h2>현재 사용 가능한 AI 에이전트 기능</h2>
-              <p>마이크로 직접 말씀하시거나 아래 <strong>예시 버튼</strong>을 클릭해 각 기능을 바로 시연해 보세요.</p>
-            </div>
-
-            <div class="feature-grid">
-              <article class="feature-card">
-                <div class="feature-card-top">
-                  <span class="feature-icon" aria-hidden="true">🎙️</span>
-                  <span class="feature-title">실시간 음성 대화 · TTS</span>
-                  <span class="feature-tag">STT + 4종 뉴럴 음성</span>
-                </div>
-                <p class="feature-desc">마이크 음성을 GPU로 인식하고, 멀티턴 맥락을 기억해 자연스러운 사람 목소리로 답합니다.</p>
-                <button class="prompt-chip-btn" type="button" data-prompt="안녕! 네가 할 수 있는 기능들을 한 문장씩 짧게 소개해줘">
-                  예시: "네가 할 수 있는 기능 소개해줘"
-                </button>
-              </article>
-
-              <article class="feature-card">
-                <div class="feature-card-top">
-                  <span class="feature-icon" aria-hidden="true">🌐</span>
-                  <span class="feature-title">현재 시각 · 웹 검색</span>
-                  <span class="feature-tag">time · web_search</span>
-                </div>
-                <p class="feature-desc">실시간 한국 날짜·시각을 정확히 인지하고 최신 정보를 웹에서 검색해 요약합니다.</p>
-                <button class="prompt-chip-btn" type="button" data-prompt="오늘 정확한 날짜와 요일을 알려주고, 파이썬 FastAPI 최신 특징도 검색해줘">
-                  예시: "오늘 날짜랑 FastAPI 특징 검색해줘"
-                </button>
-              </article>
-
-              <article class="feature-card">
-                <div class="feature-card-top">
-                  <span class="feature-icon" aria-hidden="true">📅</span>
-                  <span class="feature-title">스마트 일정 관리</span>
-                  <span class="feature-tag">add · list · done · del</span>
-                </div>
-                <p class="feature-desc">음성 명령이나 좌측 일정 패널에서 할 일을 추가·완료·삭제하면 실시간 동기화됩니다.</p>
-                <button class="prompt-chip-btn" type="button" data-prompt="내일 오후 3시에 프로젝트 최종 발표 시연 일정 추가해줘">
-                  예시: "내일 오후 3시 발표 시연 일정 추가해줘"
-                </button>
-              </article>
-
-              <article class="feature-card">
-                <div class="feature-card-top">
-                  <span class="feature-icon" aria-hidden="true">💾</span>
-                  <span class="feature-title">대화 내용 TXT 다운로드</span>
-                  <span class="feature-tag">내 PC 바로 저장</span>
-                </div>
-                <p class="feature-desc">서버에 임의 파일을 생성하지 않고, 현재 대화 내역을 사용자 컴퓨터에 .txt로 내려받습니다.</p>
-                <button class="prompt-chip-btn" type="button" data-prompt="지금까지 나눈 대화 내용을 txt 파일로 내 컴퓨터에 다운로드해줘">
-                  예시: "대화 내용 txt 파일로 다운로드해줘"
-                </button>
-              </article>
-            </div>
-          </div>
-        </section>
-
-        <div id="statusBanner" class="status-banner hidden" role="status"></div>
-      </main>
-    </div>
-
-    <!-- 하단 중앙 마이크 컨트롤 & 보조 텍스트 입력 -->
-    <footer class="composer">
-      <div class="mic-center-hub">
-        <div class="visualizer-side">
-          <canvas id="levelCanvas" width="220" height="40" aria-hidden="true"></canvas>
-        </div>
-
-        <button id="micBtn" class="mic-btn hero-mic" type="button" aria-label="녹음 시작">
-          <span class="mic-ring" aria-hidden="true"></span>
-          <span class="mic-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
-              <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
-              <line x1="12" x2="12" y1="19" y2="22"/>
-            </svg>
-          </span>
-          <span id="micLabel" class="mic-label">말하기</span>
+      <div class="ptt-box">
+        <button id="translatePttBtn" class="ptt-btn" type="button">
+          <span class="ptt-icon">🎙️</span>
+          <span id="translatePttLabel">누르고 말하기 (녹음 시작)</span>
         </button>
+        <p class="hint" id="translateStatus">마이크 버튼을 눌러 발화를 녹음하거나, 아래 비상 시연 텍스트를 사용하세요.</p>
+      </div>
 
-        <div class="timer-side">
-          <span id="recordTimer" class="record-timer">00:00</span>
-          <button id="keyboardToggleBtn" class="text-toggle-btn" type="button">키보드 입력</button>
+      <div class="override-box">
+        <div class="preset-chips">
+          <button type="button" class="chip" data-crop="사과" data-speaker="farmer" data-text="이 줄은 적과할 때 중심과 하나만 냉기소 단디 따주세요. 농약은 오백배로 타서 치고요.">사과 적과+오백배 농약</button>
+          <button type="button" class="chip" data-crop="마늘" data-speaker="farmer" data-text="마늘쫑 뽑기하고 골 타다 밭 좀 매고 콘티상자에 치우소.">마늘 다의어+사투리</button>
+          <button type="button" class="chip" data-crop="사과" data-speaker="worker" data-text="Thuốc trừ sâu dính vào tay tôi rồi, phải làm sao ạ?">베트남어 농약 접촉</button>
+        </div>
+        <div class="text-send-row">
+          <input id="translateTextInput" type="text" placeholder="text_override: 마이크 없이 테스트할 문장 입력" />
+          <button id="translateTextBtn" class="btn-secondary" type="button">텍스트 전송</button>
         </div>
       </div>
 
-      <form id="textForm" class="text-form collapsed" autocomplete="off">
-        <input
-          id="textInput"
-          type="text"
-          maxlength="4000"
-          placeholder="오늘 날짜/웹 검색, 일정 추가·완료, 대화 txt 저장 등을 입력해 보세요..."
-          aria-label="메시지 입력"
-        />
-        <button id="sendBtn" class="send-btn" type="submit">전송</button>
-      </form>
-    </footer>
+      <div id="translateFeed" class="feed"></div>
+    </section>
 
-    <!-- 우측 슬라이드 전체 대화 및 도구 실행 기록 드로어 -->
-    <aside id="historyDrawer" class="history-drawer hidden" aria-label="전체 대화 기록">
-      <div class="drawer-header">
-        <h3>대화 및 도구 실행 기록</h3>
-        <button id="closeHistoryBtn" class="ghost-btn" type="button">닫기</button>
+    <!-- 2. 작업노트 -->
+    <section class="panel" id="panel-worknote">
+      <div class="worknote-header">
+        <p class="hint">누적된 통역 대화 <strong id="msgCount">0</strong>건을 한국어·베트남어 작업노트로 요약합니다.</p>
+        <div class="btn-row">
+          <button id="createWorkNoteBtn" class="btn-primary" type="button">작업노트 생성</button>
+          <button id="clearHistoryBtn" class="btn-ghost" type="button">대화 비우기</button>
+        </div>
       </div>
-      <div id="chatContainer" class="chat-container"></div>
-    </aside>
+      <div id="workNoteResult" class="result-area"></div>
+    </section>
+
+    <!-- 3. 말로 일손 접수 -->
+    <section class="panel" id="panel-jobrequest">
+      <div class="slots-card">
+        <div class="slots-title-row">
+          <h2>현재 접수 조건 슬롯</h2>
+          <button id="resetSlotsBtn" class="btn-ghost" type="button">초기화</button>
+        </div>
+        <div class="slots-grid" id="slotsGrid"></div>
+      </div>
+
+      <div class="ptt-box compact">
+        <button id="jobPttBtn" class="ptt-btn" type="button">
+          <span class="ptt-icon">📞</span>
+          <span id="jobPttLabel">말로 일손 요청하기 (녹음)</span>
+        </button>
+        <p class="hint" id="jobStatus">예: "내일 안계면 사과밭에 세 명 보내줘"</p>
+      </div>
+
+      <div class="override-box">
+        <div class="preset-chips">
+          <button type="button" class="chip job-chip" data-text="내일 안계면 사과밭에 세 명 보내줘">1턴: 내일 안계면 사과밭 3명</button>
+          <button type="button" class="chip job-chip" data-text="아침 8시부터 오후 5시까지고 초보도 괜찮아">2턴: 8~5시, 초보 가능</button>
+        </div>
+        <div class="text-send-row">
+          <input id="jobTextInput" type="text" placeholder="text_override: 접수 발화 텍스트 입력" />
+          <button id="jobTextBtn" class="btn-secondary" type="button">전송</button>
+        </div>
+      </div>
+
+      <div id="jobReplyArea" class="result-area"></div>
+    </section>
   </div>
 
-  <script src="/static/app.js?v=10"></script>
+  <script src="/static/app.js"></script>
 </body>
 </html>

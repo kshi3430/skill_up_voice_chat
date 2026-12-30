@@ -1,0 +1,83 @@
+[
+  {
+    "id": "safe_01",
+    "category": "pesticide",
+    "title": "농약 희석 및 보호구 착용 수칙",
+    "keywords": ["농약", "살충제", "제초제", "살균제", "희석", "배율", "살포", "방제", "타서 치", "보호구", "마스크", "방제복"],
+    "guideline_ko": "농약 희석 전 라벨의 정량 배율을 재확인하고, 방제복·방독마스크·내화학 장갑·보안경을 반드시 착용하세요. 살포 시에는 바람을 등지고 작업하며, 2시간 이상 연속 방제를 피하세요.",
+    "guideline_vi": "Kiểm tra lại đúng tỷ lệ pha trên nhãn thuốc. Bắt buộc mặc đồ bảo hộ, mặt nạ lọc độc, găng tay và kính bảo hộ. Phun thuốc xuôi theo chiều gió, không phun liên tục quá 2 giờ.",
+    "source": "농촌진흥청 농업인안전365 농약 안전사용 매뉴얼"
+  },
+  {
+    "id": "safe_02",
+    "category": "pesticide",
+    "title": "농약 피부·손 접촉 시 응급처치",
+    "keywords": ["농약", "손에 묻", "피부에 묻", "피부 접촉", "묻었", "흘렸", "살충제", "제초제", "dính vào tay", "dính thuốc"],
+    "guideline_ko": "즉시 오염된 작업복과 장갑을 벗고, 농약이 묻은 손·피부를 흐르는 깨끗한 물과 비누로 최소 15분 이상 씻어내세요. 발진이나 따가움이 지속되면 농약 용기 라벨을 지참해 병원을 방문하세요.",
+    "guideline_vi": "Cởi bỏ ngay quần áo/găng tay bị dính thuốc và rửa sạch vùng da bằng nước sạch chảy cùng xà phòng ít nhất 15 phút. Nếu còn rát hoặc nổi mẩn, mang theo nhãn thuốc đến bệnh viện.",
+    "source": "농촌진흥청 농업인안전365 농약 중독 응급처치 가이드"
+  },
+  {
+    "id": "safe_03",
+    "category": "pesticide",
+    "title": "농약 눈 유입 시 응급처치",
+    "keywords": ["눈에 들어", "농약 눈", "안구", "시력", "따가", "vào mắt", "rửa mắt"],
+    "guideline_ko": "절대 눈을 비비지 말고 눈꺼풀을 벌린 상태에서 깨끗한 물이나 생리식염수로 15분 이상 충분히 씻어내세요. 세척 후 즉시 농약 용기를 챙겨 안과나 응급실(119)로 이동하세요.",
+    "guideline_vi": "Tuyệt đối KHÔNG dụi mắt. Giữ mắt mở và xả liên tục bằng nước sạch hoặc nước muối sinh lý ít nhất 15 phút. Sau đó mang theo chai thuốc đi cấp cứu (119) hoặc bác sĩ mắt ngay.",
+    "source": "농촌진흥청 농업인안전365 농약 중독 응급처치 가이드"
+  },
+  {
+    "id": "safe_04",
+    "category": "emergency",
+    "title": "농약 흡입·급성 중독 응급처치",
+    "keywords": ["어지러", "구토", "토할", "메스꺼", "호흡곤란", "숨이 차", "중독", "쓰러", "마셨", "chóng mặt", "buồn nôn", "khó thở"],
+    "guideline_ko": "즉시 작업을 중단하고 바람이 잘 통하는 그늘로 이동한 뒤 단추를 풀어 편안히 눕히세요. 의식이 없거나 경련 시 억지로 구토시키지 말고, 농약병(성분표)을 지참해 즉시 119에 신고하세요.",
+    "guideline_vi": "Dừng việc ngay, di chuyển đến nơi thoáng mát và nới lỏng quần áo. KHÔNG tự ý gây nôn nếu nạn nhân bất tỉnh hoặc co giật. Gọi 119 ngay và giữ lại chai thuốc để bác sĩ kiểm tra.",
+    "source": "농촌진흥청 농업인안전365 농약 중독 응급처치 가이드"
+  },
+  {
+    "id": "safe_05",
+    "category": "heatwave",
+    "title": "폭염 시 농작업 예방 수칙 (물·그늘·휴식)",
+    "keywords": ["폭염", "더워", "무더위", "햇볕", "온도", "도", "℃", "휴식", "nắng nóng", "nhiệt độ"],
+    "guideline_ko": "낮 12시~오후 5시 가장 더운 시간대에는 무리한 야외 작업을 피하세요. 갈증이 나지 않아도 20~30분마다 물을 마시고, 매시간 10~15분씩 그늘에서 반드시 휴식하세요.",
+    "guideline_vi": "Tránh làm việc ngoài trời quá sức từ 12h đến 17h. Uống nước mỗi 20-30 phút dù chưa khát và bắt buộc nghỉ dưới bóng râm 10-15 phút mỗi giờ.",
+    "source": "농촌진흥청 농업인안전365 온열질환 예방 수칙"
+  },
+  {
+    "id": "safe_06",
+    "category": "heatwave",
+    "title": "온열질환(열사병·열탈진) 발생 시 응급처치",
+    "keywords": ["열사병", "일사병", "온열질환", "어지러움", "탈진", "식은땀", "두통", "say nắng", "sốc nhiệt"],
+    "guideline_ko": "시원한 그늘로 옮기고 옷을 느슨하게 한 뒤 목·겨드랑이·사타구니에 젖은 수건이나 얼음팩을 대어 체온을 낮추세요. 의식이 흐릿하면 음료나 물을 억지로 먹이지 말고 즉시 119에 신고하세요.",
+    "guideline_vi": "Đưa nạn nhân vào bóng râm, nới lỏng quần áo và chườm mát cổ, nách, bẹn để hạ nhiệt. Nếu lơ mơ/bất tỉnh, KHÔNG cho uống nước và gọi cấp cứu 119 ngay lập tức.",
+    "source": "농촌진흥청 농업인안전365 온열질환 예방 수칙"
+  },
+  {
+    "id": "safe_07",
+    "category": "machinery",
+    "title": "예초기 작업 안전 수칙",
+    "keywords": ["예초기", "제초기", "칼날", "풀베기", "máy cắt cỏ", "lưỡi dao"],
+    "guideline_ko": "안면보호구·보안경·안전화·긴팔 작업복을 착용하고, 주변 사람과 반경 15m 이상 안전거리를 유지하세요. 칼날 점검이나 이물질 제거 전에는 반드시 엔진 시동을 완전히 끄세요.",
+    "guideline_vi": "Đeo kính/mặt nạ bảo hộ, giày bảo hộ và quần áo dài tay. Giữ khoảng cách an toàn tối thiểu 15m với người xung quanh. Luôn tắt hẳn máy trước khi kiểm tra lưỡi dao hoặc gỡ cỏ.",
+    "source": "농촌진흥청 농업인안전365 농기계 안전 매뉴얼"
+  },
+  {
+    "id": "safe_08",
+    "category": "machinery",
+    "title": "과수원 사다리·고소작업 안전 수칙",
+    "keywords": ["사다리", "올라가", "높은 가지", "추락", "넘어지", "thang", "ngã"],
+    "guideline_ko": "사다리는 평탄하고 단단한 지면에 설치하고 흔들림을 확인한 뒤 올라가세요. 최상단 발판과 그 아래 칸에는 서지 말고, 가급적 2인 1조로 작업하며 안전모를 착용하세요.",
+    "guideline_vi": "Đặt thang trên nền đất phẳng, chắc chắn trước khi trèo. KHÔNG đứng trên bậc cao nhất của thang. Nên làm việc theo nhóm 2 người để giữ thang và đội mũ bảo hộ.",
+    "source": "농촌진흥청 농업인안전365 과수원 추락예방 가이드"
+  },
+  {
+    "id": "safe_09",
+    "category": "machinery",
+    "title": "경운기·트랙터 등 농기계 안전 수칙",
+    "keywords": ["경운기", "트랙터", "로터리", "운전", "기계", "동승", "끼임", "máy cày", "máy nông nghiệp"],
+    "guideline_ko": "회전체·벨트 주변에서는 헐렁한 옷과 장갑 끼임에 주의하고, 경운기·트랙터에 작업자를 동승시키지 마세요. 경사로나 내리막에서는 저속 기어로 서행하고 점검 전 시동을 끄세요.",
+    "guideline_vi": "Cẩn thận không để quần áo rộng hoặc găng tay cuốn vào trục quay. KHÔNG ngồi ké trên máy cày/máy kéo. Đi số thấp khi qua đường dốc và tắt máy trước khi bảo dưỡng.",
+    "source": "농촌진흥청 농업인안전365 농기계 안전 매뉴얼"
+  }
+]

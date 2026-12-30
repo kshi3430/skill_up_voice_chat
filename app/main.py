@@ -3,22 +3,44 @@ from __future__ import annotations
 import json
 import logging
 import threading
+import uuid
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
-from typing import Any, AsyncGenerator, Literal
+from typing import Any
 
-from fastapi import FastAPI, File, Form, HTTPException, Response, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
 
-from app.agent import run_agent, run_agent_stream
 from app.config import settings
-from app.llm import LLMServiceError, llm_service
+from app.guardrail import enforce_safety_guardrail, scan_risk_inputs
+from app.llm import LLMServiceError, LLMTimeoutError, llm_service
+from app.matcher import worker_matcher
+from app.prompts import (
+    build_job_request_messages,
+    build_translate_messages,
+    build_work_note_messages,
+)
+from app.rag import knowledge_base
+from app.schemas import (
+    REQUIRED_JOB_SLOTS,
+    VALID_CROPS,
+    HealthModels,
+    HealthResponse,
+    JobRequestResponse,
+    JobSlots,
+    TermExplanation,
+    TranslateVoiceResponse,
+    WorkNoteRequest,
+    WorkNoteResponse,
+    WorkNoteTask,
+)
 from app.stt import AudioDecodeError, stt_service
-from app.tools import TOOL_LABELS, ToolInputError, format_now_kst, todo_store
-from app.tts import TTSServiceError, tts_service
+from app.tts import tts_service
 
 logging.basicConfig(
     level=logging.INFO,
@@ -29,90 +51,202 @@ logger = logging.getLogger(__name__)
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 
-SSE_HEADERS = {
-    "Cache-Control": "no-cache",
-    "Connection": "keep-alive",
-    "X-Accel-Buffering": "no",
-}
+
+class APIError(Exception):
+    """공통 에러 응답 형식({"error_code": ..., "message": ...})용 예외."""
+
+    def __init__(self, status_code: int, error_code: str, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.error_code = error_code
+        self.message = message
+
 
 def _preload_stt_background() -> None:
     try:
         stt_service.ensure_loaded()
-        logger.info("STT model auto-preloaded on startup.")
+        logger.info("STT model auto-preloaded.")
     except Exception as exc:
-        logger.warning("STT startup preload failed (will retry on request): %s", exc)
+        logger.warning("STT preload failed (will retry on first request): %s", exc)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    # 서버 기동 응답을 막지 않으면서 첫 요청 대기 시간을 줄이기 위해 백그라운드에서 STT 모델을 미리 로드
     threading.Thread(target=_preload_stt_background, daemon=True).start()
     yield
 
 
-app = FastAPI(title="Voice Agent Demo", version="0.4.0", lifespan=lifespan)
-app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+app = FastAPI(
+    title="오늘밭 AI 백엔드",
+    description="의성군 특화 온프레미스 로컬 음성대화(한국어·경북 사투리 ↔ 베트남어) AI 서빙 API",
+    version="1.0.0",
+    lifespan=lifespan,
+)
+
+# 팀원(권태욱) 로컬/외부 프론트엔드 연동을 위해 전체 Origin CORS 허용
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+if STATIC_DIR.is_dir():
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
-class ChatMessage(BaseModel):
-    role: Literal["user", "assistant"]
-    content: str = Field(..., min_length=1, max_length=4000)
+@app.exception_handler(APIError)
+async def api_error_handler(_request: Request, exc: APIError) -> JSONResponse:
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"error_code": exc.error_code, "message": exc.message},
+    )
 
 
-class ChatRequest(BaseModel):
-    messages: list[ChatMessage] = Field(..., min_length=1)
+@app.exception_handler(HTTPException)
+async def http_exception_handler(_request: Request, exc: HTTPException) -> JSONResponse:
+    code = "STT_EMPTY_AUDIO" if exc.status_code == 400 and "음성" in str(exc.detail) else "INTERNAL_ERROR"
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"error_code": code, "message": str(exc.detail)},
+    )
 
 
-class TTSRequest(BaseModel):
-    text: str = Field(..., min_length=1, max_length=4000)
-    voice: str | None = Field(default=None, max_length=32)
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(_request: Request, _exc: RequestValidationError) -> JSONResponse:
+    return JSONResponse(
+        status_code=422,
+        content={
+            "error_code": "INVALID_REQUEST",
+            "message": "요청 필드 형식 또는 필수 값을 확인해 주세요.",
+        },
+    )
 
 
-class TodoCreateRequest(BaseModel):
-    title: str = Field(..., min_length=1, max_length=200)
-    due: str = Field(default="", max_length=100)
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(_request: Request, exc: Exception) -> JSONResponse:
+    logger.exception("Unhandled server error: %s", exc)
+    return JSONResponse(
+        status_code=500,
+        content={
+            "error_code": "INTERNAL_ERROR",
+            "message": "서버 처리 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.",
+        },
+    )
 
 
-class TodoUpdateRequest(BaseModel):
-    done: bool | None = None
+def _normalize_crop(crop: str) -> str:
+    cleaned = (crop or "").strip()
+    return cleaned if cleaned in VALID_CROPS else "기타"
 
 
-def _format_sse(event: str, payload: dict[str, Any]) -> str:
-    return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+def _normalize_speaker(speaker: str) -> str:
+    cleaned = (speaker or "farmer").strip().lower()
+    return "worker" if cleaned == "worker" else "farmer"
 
 
-def _parse_history(raw_history: str) -> list[dict[str, str]]:
-    if not raw_history or not raw_history.strip():
-        return []
-    try:
-        parsed = json.loads(raw_history)
-    except json.JSONDecodeError as exc:
-        raise HTTPException(status_code=400, detail="history JSON 형식이 올바르지 않습니다.") from exc
-    if not isinstance(parsed, list):
-        raise HTTPException(status_code=400, detail="history는 배열이어야 합니다.")
+async def _resolve_input_text(
+    *,
+    audio: UploadFile | None,
+    text_override: str | None,
+    language: str,
+    initial_prompt: str | None,
+) -> str:
+    """text_override가 있으면 즉시 반환하고, 없으면 업로드 오디오를 STT로 변환한다."""
+    if text_override is not None and text_override.strip():
+        return text_override.strip()
 
-    result: list[dict[str, str]] = []
-    for item in parsed:
-        if not isinstance(item, dict):
-            continue
-        role = item.get("role")
-        content = item.get("content")
-        if role in ("user", "assistant") and isinstance(content, str) and content.strip():
-            result.append({"role": role, "content": content.strip()[:4000]})
-    return result
+    if audio is None:
+        raise APIError(
+            status_code=400,
+            error_code="STT_EMPTY_AUDIO",
+            message="음성이 인식되지 않았습니다. 버튼을 누른 상태로 다시 말씀해 주세요.",
+        )
 
-
-async def _read_validated_audio(audio: UploadFile) -> bytes:
     raw_bytes = await audio.read(settings.max_audio_bytes + 1)
     await audio.close()
-    if len(raw_bytes) == 0:
-        raise HTTPException(status_code=400, detail="빈 오디오 파일입니다.")
-    if len(raw_bytes) > settings.max_audio_bytes:
-        raise HTTPException(
-            status_code=413,
-            detail=f"오디오 파일이 너무 큽니다. 최대 {settings.max_audio_bytes // (1024 * 1024)}MB까지 가능합니다.",
+    if not raw_bytes:
+        raise APIError(
+            status_code=400,
+            error_code="STT_EMPTY_AUDIO",
+            message="음성이 인식되지 않았습니다. 버튼을 누른 상태로 다시 말씀해 주세요.",
         )
-    return raw_bytes
+    if len(raw_bytes) > settings.max_audio_bytes:
+        raise APIError(
+            status_code=413,
+            error_code="INTERNAL_ERROR",
+            message=f"오디오 파일 크기는 최대 {settings.max_audio_bytes // (1024 * 1024)}MB까지 가능합니다.",
+        )
+
+    try:
+        stt_res = await run_in_threadpool(
+            stt_service.transcribe_bytes,
+            raw_bytes,
+            language,
+            initial_prompt,
+        )
+    except AudioDecodeError as exc:
+        raise APIError(
+            status_code=400,
+            error_code="STT_EMPTY_AUDIO",
+            message=str(exc),
+        ) from exc
+    except Exception as exc:
+        logger.exception("STT failed")
+        raise APIError(
+            status_code=500,
+            error_code="INTERNAL_ERROR",
+            message=f"음성 인식 처리 중 오류가 발생했습니다: {exc}",
+        ) from exc
+
+    if not stt_res.text.strip():
+        raise APIError(
+            status_code=400,
+            error_code="STT_EMPTY_AUDIO",
+            message="음성이 인식되지 않았습니다. 버튼을 누른 상태로 다시 말씀해 주세요.",
+        )
+    return stt_res.text.strip()
+
+
+def _parse_job_slots(raw_slots: str) -> JobSlots:
+    if not raw_slots or not raw_slots.strip():
+        return JobSlots()
+    try:
+        data = json.loads(raw_slots)
+    except json.JSONDecodeError as exc:
+        raise APIError(
+            status_code=400,
+            error_code="INVALID_REQUEST",
+            message="current_slots JSON 형식이 올바르지 않습니다.",
+        ) from exc
+    if not isinstance(data, dict):
+        raise APIError(
+            status_code=400,
+            error_code="INVALID_REQUEST",
+            message="current_slots는 JSON 객체여야 합니다.",
+        )
+    return _coerce_slots(data)
+
+
+def _coerce_slots(data: dict[str, Any], fallback: JobSlots | None = None) -> JobSlots:
+    base = fallback.model_dump() if fallback else {}
+    merged: dict[str, Any] = {}
+    for field_name in REQUIRED_JOB_SLOTS:
+        val = data.get(field_name)
+        if val is None or (isinstance(val, str) and not val.strip()):
+            val = base.get(field_name)
+        if field_name == "headcount" and val is not None:
+            try:
+                val = int(float(str(val).replace("명", "").strip()))
+                if val <= 0:
+                    val = None
+            except ValueError:
+                val = base.get("headcount")
+        elif isinstance(val, str):
+            val = val.strip()
+        merged[field_name] = val
+    return JobSlots(**merged)
 
 
 @app.get("/")
@@ -128,255 +262,255 @@ async def favicon() -> Response:
     return Response(status_code=204)
 
 
-@app.get("/api/health")
-async def health() -> dict:
-    ollama_status = await llm_service.check_health()
-    return {
-        "status": "ok",
-        "version": "0.4.0",
-        "server_time_kst": format_now_kst(),
-        "stt": stt_service.status(),
-        "llm": ollama_status,
-        "tts": tts_service.status(),
-        "agent": {
-            "max_steps": settings.max_agent_steps,
-            "tools": list(TOOL_LABELS.keys()),
-        },
-    }
-
-
-@app.get("/api/todos")
-async def get_todos() -> dict:
-    todos = await run_in_threadpool(todo_store.list_todos)
-    return {"status": "ok", "todos": todos}
-
-
-@app.post("/api/todos")
-async def create_todo(req: TodoCreateRequest) -> dict:
-    try:
-        item = await run_in_threadpool(todo_store.add_todo, req.title, req.due)
-    except ToolInputError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    todos = await run_in_threadpool(todo_store.list_todos)
-    return {"status": "ok", "todo": item, "todos": todos}
-
-
-@app.patch("/api/todos/{todo_id}")
-async def update_todo(todo_id: int, req: TodoUpdateRequest) -> dict:
-    try:
-        item = await run_in_threadpool(todo_store.set_todo_done, todo_id, req.done)
-    except ToolInputError as exc:
-        code = 404 if "찾을 수 없습니다" in str(exc) else 400
-        raise HTTPException(status_code=code, detail=str(exc)) from exc
-    todos = await run_in_threadpool(todo_store.list_todos)
-    return {"status": "ok", "todo": item, "todos": todos}
-
-
-@app.delete("/api/todos/{todo_id}")
-async def remove_todo(todo_id: int) -> dict:
-    try:
-        removed = await run_in_threadpool(todo_store.delete_todo, todo_id)
-    except ToolInputError as exc:
-        code = 404 if "찾을 수 없습니다" in str(exc) else 400
-        raise HTTPException(status_code=code, detail=str(exc)) from exc
-    todos = await run_in_threadpool(todo_store.list_todos)
-    return {"status": "ok", "deleted": removed, "todos": todos}
-
-
-@app.post("/api/tts")
-async def synthesize_speech(req: TTSRequest) -> Response:
-    try:
-        result = await tts_service.synthesize(req.text, voice_key=req.voice)
-    except TTSServiceError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-
-    return Response(
-        content=result.audio_bytes,
-        media_type="audio/mpeg",
-        headers={
-            "Cache-Control": "no-store",
-            "X-TTS-Voice": result.voice_key,
-            "X-TTS-Elapsed": f"{result.elapsed_sec:.2f}",
-        },
+@app.get("/api/health", response_model=HealthResponse)
+async def health() -> HealthResponse:
+    llm_health = await llm_service.check_health()
+    return HealthResponse(
+        status="ok",
+        models=HealthModels(
+            stt=stt_service.status_label(),
+            llm=str(llm_health.get("status", "offline")),
+            tts=tts_service.status_label(),
+        ),
     )
 
 
-@app.post("/api/stt/preload")
-async def preload_stt() -> dict:
-    try:
-        await run_in_threadpool(stt_service.ensure_loaded)
-    except Exception as exc:
-        logger.exception("STT preload failed")
-        raise HTTPException(status_code=500, detail=f"STT 모델 로드 실패: {exc}") from exc
-    return {"status": "ok", "stt": stt_service.status()}
+@app.post("/api/translate-voice", response_model=TranslateVoiceResponse)
+async def translate_voice(
+    speaker: str = Form("farmer"),
+    crop: str = Form("사과"),
+    context: str = Form(""),
+    audio: UploadFile | None = File(None),
+    text_override: str | None = Form(None),
+) -> TranslateVoiceResponse:
+    spk = _normalize_speaker(speaker)
+    crop_norm = _normalize_crop(crop)
+    source_lang = "ko" if spk == "farmer" else "vi"
+    target_lang = "vi" if spk == "farmer" else "ko"
 
+    # 1단: 작목·사투리 동적 initial_prompt 주입 후 STT 수행
+    stt_prompt = knowledge_base.build_stt_initial_prompt(crop=crop_norm, speaker=spk)
+    source_text = await _resolve_input_text(
+        audio=audio,
+        text_override=text_override,
+        language=source_lang,
+        initial_prompt=stt_prompt,
+    )
 
-@app.post("/api/llm/pull")
-async def pull_llm() -> dict:
+    # 2단: CPU 인메모리 하이브리드 도메인 지식 검색 + 안전 매뉴얼 검색
+    agri_hits = knowledge_base.search_agri_terms(query=source_text, crop=crop_norm, top_k=6)
+    input_scan = scan_risk_inputs(source_text)
+    safety_hits = knowledge_base.search_safety_manuals(
+        query=source_text,
+        category=input_scan.category if input_scan.category != "none" else None,
+        top_k=2,
+    )
+
+    # 3단: normalized_ko 선 복원 → 베트남어/한국어 행동지시 생성
+    messages = build_translate_messages(
+        source_text=source_text,
+        speaker=spk,
+        crop=crop_norm,
+        context=context,
+        agri_hits=agri_hits,
+        safety_hits=safety_hits,
+    )
     try:
-        state = await llm_service.start_pull_configured_model()
+        llm_out = await llm_service.chat_json(messages=messages, temperature=0.1)
+    except LLMTimeoutError as exc:
+        raise APIError(status_code=504, error_code="LLM_TIMEOUT", message=str(exc)) from exc
     except LLMServiceError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    return {"status": "ok", "model": settings.ollama_model, **state}
+        raise APIError(status_code=503, error_code="INTERNAL_ERROR", message=str(exc)) from exc
 
+    normalized_ko = str(llm_out.get("normalized_ko") or source_text).strip()
+    translated_text = str(llm_out.get("translated_text") or normalized_ko).strip()
+    korean_summary = str(llm_out.get("korean_summary") or normalized_ko).strip()
 
-@app.post("/api/chat")
-async def chat(req: ChatRequest) -> dict:
-    history = [m.model_dump() for m in req.messages]
-    try:
-        result = await run_agent(history)
-    except LLMServiceError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    raw_actions = llm_out.get("action_guide")
+    action_guide = [str(a).strip() for a in raw_actions if str(a).strip()] if isinstance(raw_actions, list) else []
 
-    return {
-        "reply": result.reply,
-        "model": result.model,
-        "llm_elapsed_sec": round(result.elapsed_sec, 2),
-        "tool_events": result.tool_events,
-    }
-
-
-@app.post("/api/chat/stream")
-async def chat_stream(req: ChatRequest) -> StreamingResponse:
-    history = [m.model_dump() for m in req.messages]
-
-    async def event_gen() -> AsyncGenerator[str, None]:
-        try:
-            async for event_name, payload in run_agent_stream(history):
-                yield _format_sse(event_name, payload)
-        except LLMServiceError as exc:
-            yield _format_sse("error", {"message": str(exc), "stage": "agent"})
-        except Exception as exc:
-            logger.exception("Unexpected error in /api/chat/stream")
-            yield _format_sse("error", {"message": f"처리 중 오류가 발생했습니다: {exc}", "stage": "agent"})
-
-    return StreamingResponse(event_gen(), media_type="text/event-stream", headers=SSE_HEADERS)
-
-
-@app.post("/api/voice-chat")
-async def voice_chat(
-    audio: UploadFile = File(...),
-    history: str = Form("[]"),
-) -> dict:
-    parsed_history = _parse_history(history)
-    raw_bytes = await _read_validated_audio(audio)
-
-    try:
-        stt_result = await run_in_threadpool(stt_service.transcribe_bytes, raw_bytes)
-    except AudioDecodeError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as exc:
-        logger.exception("STT failed")
-        raise HTTPException(status_code=500, detail=f"음성 인식 처리 중 오류가 발생했습니다: {exc}") from exc
-
-    if not stt_result.text:
-        return {
-            "empty_speech": True,
-            "transcript": "",
-            "reply": "",
-            "llm_error": None,
-            "tool_events": [],
-            "language": stt_result.language,
-            "audio_duration_sec": round(stt_result.duration_sec, 2),
-            "stt_elapsed_sec": round(stt_result.elapsed_sec, 2),
-            "llm_elapsed_sec": 0.0,
-        }
-
-    conversation = [*parsed_history, {"role": "user", "content": stt_result.text}]
-    try:
-        agent_result = await run_agent(conversation)
-    except LLMServiceError as exc:
-        return {
-            "empty_speech": False,
-            "transcript": stt_result.text,
-            "reply": "",
-            "llm_error": str(exc),
-            "tool_events": [],
-            "language": stt_result.language,
-            "audio_duration_sec": round(stt_result.duration_sec, 2),
-            "stt_elapsed_sec": round(stt_result.elapsed_sec, 2),
-            "llm_elapsed_sec": 0.0,
-            "model": settings.ollama_model,
-        }
-
-    return {
-        "empty_speech": False,
-        "transcript": stt_result.text,
-        "reply": agent_result.reply,
-        "llm_error": None,
-        "tool_events": agent_result.tool_events,
-        "language": stt_result.language,
-        "audio_duration_sec": round(stt_result.duration_sec, 2),
-        "stt_elapsed_sec": round(stt_result.elapsed_sec, 2),
-        "llm_elapsed_sec": round(agent_result.elapsed_sec, 2),
-        "model": agent_result.model,
-    }
-
-
-@app.post("/api/voice-chat/stream")
-async def voice_chat_stream(
-    audio: UploadFile = File(...),
-    history: str = Form("[]"),
-) -> StreamingResponse:
-    parsed_history = _parse_history(history)
-    raw_bytes = await _read_validated_audio(audio)
-
-    async def event_gen() -> AsyncGenerator[str, None]:
-        try:
-            stt_result = await run_in_threadpool(stt_service.transcribe_bytes, raw_bytes)
-        except AudioDecodeError as exc:
-            yield _format_sse("error", {"message": str(exc), "stage": "stt"})
-            return
-        except Exception as exc:
-            logger.exception("STT failed in stream")
-            yield _format_sse("error", {"message": f"음성 인식 처리 중 오류가 발생했습니다: {exc}", "stage": "stt"})
-            return
-
-        stt_elapsed = round(stt_result.elapsed_sec, 2)
-        empty_speech = not bool(stt_result.text)
-        yield _format_sse(
-            "stt_done",
-            {
-                "empty_speech": empty_speech,
-                "transcript": stt_result.text,
-                "language": stt_result.language,
-                "audio_duration_sec": round(stt_result.duration_sec, 2),
-                "stt_elapsed_sec": stt_elapsed,
-            },
-        )
-        if empty_speech:
-            return
-
-        conversation = [*parsed_history, {"role": "user", "content": stt_result.text}]
-        try:
-            async for event_name, payload in run_agent_stream(conversation):
-                if event_name == "answer":
-                    payload = {
-                        **payload,
-                        "transcript": stt_result.text,
-                        "stt_elapsed_sec": stt_elapsed,
-                    }
-                yield _format_sse(event_name, payload)
-        except LLMServiceError as exc:
-            yield _format_sse(
-                "error",
-                {
-                    "message": str(exc),
-                    "stage": "agent",
-                    "transcript": stt_result.text,
-                    "stt_elapsed_sec": stt_elapsed,
-                },
-            )
-        except Exception as exc:
-            logger.exception("Unexpected error in /api/voice-chat/stream")
-            yield _format_sse(
-                "error",
-                {
-                    "message": f"답변 생성 중 오류가 발생했습니다: {exc}",
-                    "stage": "agent",
-                    "transcript": stt_result.text,
-                    "stt_elapsed_sec": stt_elapsed,
-                },
+    raw_terms = llm_out.get("terms_explained")
+    terms_explained: list[TermExplanation] = []
+    if isinstance(raw_terms, list):
+        for t in raw_terms:
+            if isinstance(t, dict) and str(t.get("term", "")).strip():
+                terms_explained.append(
+                    TermExplanation(
+                        term=str(t["term"]).strip(),
+                        meaning=str(t.get("meaning", "")).strip(),
+                    )
+                )
+    if not terms_explained and agri_hits:
+        for h in agri_hits[:3]:
+            terms_explained.append(
+                TermExplanation(term=str(h.item["term"]), meaning=str(h.item["meaning_ko"]))
             )
 
-    return StreamingResponse(event_gen(), media_type="text/event-stream", headers=SSE_HEADERS)
+    # 규칙 기반 안전 가드레일 (한글 수사 보정 + 강제 위험 트리거 + 번역문 숫자 보존 검증)
+    llm_alert = llm_out.get("safety_alert") if isinstance(llm_out.get("safety_alert"), dict) else None
+    safety_alert = enforce_safety_guardrail(
+        source_text=source_text,
+        normalized_ko=normalized_ko,
+        translated_text=translated_text,
+        target_lang=target_lang,
+        llm_safety_alert=llm_alert,
+    )
+
+    audio_base64 = await tts_service.synthesize_base64(translated_text, lang=target_lang)
+
+    return TranslateVoiceResponse(
+        message_id=f"msg_{uuid.uuid4().hex[:8]}",
+        speaker=spk,  # type: ignore[arg-type]
+        source_lang=source_lang,  # type: ignore[arg-type]
+        target_lang=target_lang,  # type: ignore[arg-type]
+        source_text=source_text,
+        normalized_ko=normalized_ko,
+        translated_text=translated_text,
+        korean_summary=korean_summary,
+        action_guide=action_guide,
+        terms_explained=terms_explained,
+        safety_alert=safety_alert,
+        audio_base64=audio_base64,
+    )
+
+
+@app.post("/api/work-note", response_model=WorkNoteResponse)
+async def create_work_note(req: WorkNoteRequest) -> WorkNoteResponse:
+    crop_norm = _normalize_crop(req.crop)
+    msg_dicts = [m.model_dump() for m in req.messages if m.source_text.strip() or m.translated_text.strip()]
+    messages = build_work_note_messages(crop=crop_norm, messages=msg_dicts)
+
+    try:
+        llm_out = await llm_service.chat_json(messages=messages, temperature=0.1)
+    except LLMTimeoutError as exc:
+        raise APIError(status_code=504, error_code="LLM_TIMEOUT", message=str(exc)) from exc
+    except LLMServiceError as exc:
+        raise APIError(status_code=503, error_code="INTERNAL_ERROR", message=str(exc)) from exc
+
+    tasks: list[WorkNoteTask] = []
+    raw_tasks = llm_out.get("tasks")
+    if isinstance(raw_tasks, list):
+        for idx, t in enumerate(raw_tasks, start=1):
+            if not isinstance(t, dict):
+                continue
+            step_val = t.get("step")
+            try:
+                step = int(step_val) if step_val is not None else idx
+            except (ValueError, TypeError):
+                step = idx
+            tasks.append(
+                WorkNoteTask(
+                    step=step,
+                    text_ko=str(t.get("text_ko") or "").strip(),
+                    text_vi=str(t.get("text_vi") or "").strip(),
+                )
+            )
+
+    def _str_list(key: str) -> list[str]:
+        val = llm_out.get(key)
+        if not isinstance(val, list):
+            return []
+        return [str(x).strip() for x in val if str(x).strip()]
+
+    title_ko = str(llm_out.get("title_ko") or f"{crop_norm} 농작업 지시").strip()
+    title_vi = str(llm_out.get("title_vi") or f"Hướng dẫn làm việc ({crop_norm})").strip()
+    done_ko = str(llm_out.get("done_criteria_ko") or "").strip()
+    done_vi = str(llm_out.get("done_criteria_vi") or "").strip()
+
+    # 근로자 재확인용 베트남어 요약 음성 생성
+    tts_parts = [title_vi]
+    for task in tasks[:4]:
+        if task.text_vi:
+            tts_parts.append(f"Bước {task.step}: {task.text_vi}")
+    if done_vi:
+        tts_parts.append(done_vi)
+    tts_summary_base64 = await tts_service.synthesize_base64(". ".join(tts_parts), lang="vi")
+
+    date_tag = datetime.now().strftime("%Y%m%d")
+    return WorkNoteResponse(
+        note_id=f"note_{date_tag}_{uuid.uuid4().hex[:4]}",
+        crop=crop_norm,
+        title_ko=title_ko,
+        title_vi=title_vi,
+        tasks=tasks,
+        tools_ko=_str_list("tools_ko"),
+        tools_vi=_str_list("tools_vi"),
+        cautions_ko=_str_list("cautions_ko"),
+        cautions_vi=_str_list("cautions_vi"),
+        done_criteria_ko=done_ko,
+        done_criteria_vi=done_vi,
+        tts_summary_base64=tts_summary_base64,
+    )
+
+
+@app.post("/api/job-request", response_model=JobRequestResponse)
+async def job_request(
+    current_slots: str = Form("{}"),
+    audio: UploadFile | None = File(None),
+    text_override: str | None = Form(None),
+) -> JobRequestResponse:
+    existing_slots = _parse_job_slots(current_slots)
+
+    stt_prompt = (
+        "경북 의성군 농가 일손 요청 대화입니다. "
+        "사과, 마늘, 자두, 복숭아, 안계면, 의성읍, 봉양면, 내일, 모레, 세 명, 네 명, "
+        "아침 8시부터 5시까지, 초보 가능, 숙련자 필요."
+    )
+    transcript = await _resolve_input_text(
+        audio=audio,
+        text_override=text_override,
+        language="ko",
+        initial_prompt=stt_prompt,
+    )
+
+    messages = build_job_request_messages(transcript=transcript, current_slots=existing_slots)
+    try:
+        llm_out = await llm_service.chat_json(messages=messages, temperature=0.1)
+    except LLMTimeoutError as exc:
+        raise APIError(status_code=504, error_code="LLM_TIMEOUT", message=str(exc)) from exc
+    except LLMServiceError as exc:
+        raise APIError(status_code=503, error_code="INTERNAL_ERROR", message=str(exc)) from exc
+
+    raw_updated = llm_out.get("updated_slots")
+    updated_slots = _coerce_slots(
+        raw_updated if isinstance(raw_updated, dict) else {},
+        fallback=existing_slots,
+    )
+
+    # 코드 레벨에서 필수 6개 슬롯 검증으로 missing_fields와 is_completed를 확정
+    slot_dump = updated_slots.model_dump()
+    missing_fields = [f for f in REQUIRED_JOB_SLOTS if slot_dump.get(f) is None or slot_dump.get(f) == ""]
+    is_completed = len(missing_fields) == 0
+
+    recommended_workers = worker_matcher.recommend(updated_slots, top_k=3) if is_completed else []
+
+    reply_text = str(llm_out.get("reply_text") or "").strip()
+    if not reply_text:
+        if is_completed:
+            reply_text = (
+                f"네, {updated_slots.date} {updated_slots.crop} 작업 {updated_slots.headcount}명 요청이 완료되었습니다. "
+                "추천 인력 후보 3명을 확인해 주세요."
+            )
+        else:
+            field_labels = {
+                "date": "작업 날짜",
+                "location": "작업지 위치",
+                "crop": "작목",
+                "headcount": "필요 인원",
+                "work_time": "작업 시간",
+                "experience_level": "숙련도 필요 여부",
+            }
+            missing_ko = ", ".join(field_labels.get(f, f) for f in missing_fields)
+            reply_text = f"확인했습니다. 추가로 {missing_ko}만 말씀해 주세요."
+
+    reply_audio_base64 = await tts_service.synthesize_base64(reply_text, lang="ko")
+
+    return JobRequestResponse(
+        transcript=transcript,
+        updated_slots=updated_slots,
+        missing_fields=missing_fields,
+        is_completed=is_completed,
+        reply_text=reply_text,
+        reply_audio_base64=reply_audio_base64,
+        recommended_workers=recommended_workers,
+    )
