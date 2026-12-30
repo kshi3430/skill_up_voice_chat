@@ -23,8 +23,58 @@
     return node;
   }
 
+  function isSilentWavDataUri(dataUri) {
+    if (!dataUri || !dataUri.startsWith("data:audio/wav;base64,")) return false;
+    try {
+      const bin = atob(dataUri.slice("data:audio/wav;base64,".length));
+      if (bin.length <= 44 || bin.length > 24000) return false;
+      for (let i = 44; i < bin.length; i++) {
+        if (bin.charCodeAt(i) !== 0) return false;
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function appendAudioWithRetry(card, dataUri, text, lang) {
+    if (!dataUri && !text) return;
+    const row = makeEl("div", "audio-row");
+    const audioEl = makeEl("audio");
+    audioEl.controls = true;
+    if (dataUri) audioEl.src = dataUri;
+    row.append(audioEl);
+
+    if (text && (!dataUri || isSilentWavDataUri(dataUri))) {
+      const retryBtn = makeEl("button", "btn-ghost", "음성 다시 생성");
+      retryBtn.type = "button";
+      retryBtn.style.marginTop = "6px";
+      retryBtn.addEventListener("click", async () => {
+        retryBtn.disabled = true;
+        retryBtn.textContent = "음성 생성 중...";
+        try {
+          const res = await fetch("/api/tts", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ text, lang }),
+          });
+          const body = await res.json();
+          if (!res.ok) throw new Error(body.message || "음성 생성 실패");
+          audioEl.src = body.audio_base64;
+          audioEl.play().catch(() => {});
+          retryBtn.remove();
+        } catch (err) {
+          retryBtn.textContent = `재시도 (${err.message})`;
+          retryBtn.disabled = false;
+        }
+      });
+      row.append(retryBtn);
+    }
+    card.append(row);
+  }
+
   function playAudioDataUri(dataUri) {
-    if (!dataUri) return;
+    if (!dataUri || isSilentWavDataUri(dataUri)) return;
     try {
       const audio = new Audio(dataUri);
       audio.play().catch(() => {});
@@ -205,14 +255,7 @@
       card.append(alertBox);
     }
 
-    if (data.audio_base64) {
-      const audioRow = makeEl("div", "audio-row");
-      const audioEl = makeEl("audio");
-      audioEl.controls = true;
-      audioEl.src = data.audio_base64;
-      audioRow.append(audioEl);
-      card.append(audioRow);
-    }
+    appendAudioWithRetry(card, data.audio_base64, data.translated_text, data.target_lang);
 
     feed.prepend(card);
   }
@@ -316,14 +359,12 @@
         card.append(box);
       }
 
-      if (data.tts_summary_base64) {
-        const audioEl = makeEl("audio");
-        audioEl.controls = true;
-        audioEl.src = data.tts_summary_base64;
-        const row = makeEl("div", "audio-row");
-        row.append(audioEl);
-        card.append(row);
-      }
+      const noteVi = [
+        data.title_vi,
+        ...(data.tasks || []).slice(0, 4).map((t) => (t.text_vi ? `Bước ${t.step}: ${t.text_vi}` : "")).filter(Boolean),
+        data.done_criteria_vi,
+      ].filter(Boolean).join(". ");
+      appendAudioWithRetry(card, data.tts_summary_base64, noteVi, "vi");
 
       const ackBtn = makeEl("button", "btn-primary", "이해했어요");
       ackBtn.type = "button";
@@ -406,14 +447,7 @@
         });
       }
 
-      if (data.reply_audio_base64) {
-        const audioEl = makeEl("audio");
-        audioEl.controls = true;
-        audioEl.src = data.reply_audio_base64;
-        const row = makeEl("div", "audio-row");
-        row.append(audioEl);
-        card.append(row);
-      }
+      appendAudioWithRetry(card, data.reply_audio_base64, data.reply_text, "ko");
 
       area.prepend(card);
       playAudioDataUri(data.reply_audio_base64);

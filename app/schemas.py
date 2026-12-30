@@ -31,9 +31,21 @@ class HealthModels(BaseModel):
     tts: str
 
 
+class RuntimeDiagnostics(BaseModel):
+    stt_model: str
+    stt_device: str
+    stt_compute_type: str
+    stt_beam_size: int
+    stt_fallback_reason: str | None = None
+    llm_model: str
+    tts_cache_size: int = 0
+    last_timings_ms: dict[str, float] = Field(default_factory=dict)
+
+
 class HealthResponse(BaseModel):
     status: str = "ok"
     models: HealthModels
+    diagnostics: RuntimeDiagnostics | None = None
 
 
 class TermExplanation(BaseModel):
@@ -75,6 +87,7 @@ class WorkNoteMessage(BaseModel):
 class WorkNoteRequest(BaseModel):
     crop: str = "auto"
     messages: list[WorkNoteMessage] = Field(default_factory=list)
+    skip_tts: bool = False
 
 
 class WorkNoteTask(BaseModel):
@@ -124,3 +137,13 @@ class JobRequestResponse(BaseModel):
     reply_text: str
     reply_audio_base64: str
     recommended_workers: list[RecommendedWorker] = Field(default_factory=list)
+
+
+class TTSRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=1500)
+    lang: Literal["ko", "vi"] = "vi"
+
+
+class TTSResponse(BaseModel):
+    lang: Literal["ko", "vi"]
+    audio_base64: str

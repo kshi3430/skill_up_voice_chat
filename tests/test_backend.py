@@ -40,7 +40,7 @@ from app.llm import LLMTimeoutError, llm_service, parse_json_object  # noqa: E40
 from app.main import app  # noqa: E402
 from app.rag import knowledge_base  # noqa: E402
 from app.stt import STTService, decode_audio_bytes, stt_service  # noqa: E402
-from app.tts import tts_service  # noqa: E402
+from app.tts import clean_text_for_speech, tts_service  # noqa: E402
 
 
 def _make_wav_bytes(samples: np.ndarray, sample_rate: int = 16000) -> bytes:
@@ -226,11 +226,32 @@ async def test_audio_and_api_integration() -> None:
     pcm = decode_audio_bytes(speech_webm, sampling_rate=16000)
     assert len(pcm) > 4000
 
+    # 베트남어 TTS 한글 병기 제거 및 숫자·성조 보존 검증
+    vi_cleaned = clean_text_for_speech("Chỉ giữ lại 1 quả chính (중심과) ở giữa / kiểm tra -> 500 lần.", lang="vi")
+    assert "중심과" not in vi_cleaned, vi_cleaned
+    assert "1" in vi_cleaned and "500" in vi_cleaned and "Chỉ giữ lại" in vi_cleaned, vi_cleaned
+    assert "/" not in vi_cleaned and "->" not in vi_cleaned, vi_cleaned
+
+    # edge-tts 1차 일시 실패 후 재시도 성공 시 MP3 반환 검증
+    synth_calls = 0
+
+    async def flaky_tts_once(text: str, voice_id: str) -> bytes:
+        nonlocal synth_calls
+        synth_calls += 1
+        if synth_calls == 1:
+            raise RuntimeError("Transient websocket disconnect")
+        return b"ID3-fake-mp3-bytes"
+
+    with patch.object(tts_service, "_synthesize_once", side_effect=flaky_tts_once):
+        retry_uri = await tts_service.synthesize_base64("Chỉ giữ lại 1 quả chính (중심과).", lang="vi")
+        assert retry_uri.startswith("data:audio/mpeg;base64,"), retry_uri[:40]
+        assert synth_calls == 2, synth_calls
+
     # edge-tts 오프라인/실패 시 무음 WAV base64 자동 폴백 검증 (500 중단 방지)
     with patch.object(tts_service, "_synthesize_once", side_effect=RuntimeError("Network down")):
         fallback_uri = await tts_service.synthesize_base64("테스트 음성", lang="vi")
         assert fallback_uri.startswith("data:audio/wav;base64,"), fallback_uri[:40]
-    print("[PASS] 4. PyAV WebM/WAV 디코딩 및 edge-tts 오프라인 무음 WAV 폴백")
+    print("[PASS] 4. PyAV WebM/WAV 디코딩, 베트남어 TTS 정제·재시도 및 오프라인 무음 WAV 폴백")
 
     # LLM 모킹 및 기본 설정 검증 (Ollama 미가동 샌드박스에서도 전체 API 스키마·흐름 검증)
     assert settings.ollama_model == "gemma3:12b", settings.ollama_model
@@ -562,6 +583,28 @@ async def test_audio_and_api_integration() -> None:
                 )
                 assert r_auto_note.status_code == 200
                 assert r_auto_note.json()["crop"] == "마늘"
+
+            # 8-4. POST /api/tts 온디맨드 재합성 성공(200 MP3) 및 완전 실패(503 TTS_UNAVAILABLE) 검증
+            async def ok_tts_once(text: str, voice_id: str) -> bytes:
+                assert "중심과" not in text
+                return b"ID3-ondemand-mp3"
+
+            with patch.object(tts_service, "_synthesize_once", side_effect=ok_tts_once):
+                r_tts_ok = await client.post(
+                    "/api/tts",
+                    json={"text": "Chỉ giữ lại 1 quả chính (중심과).", "lang": "vi"},
+                )
+                assert r_tts_ok.status_code == 200, r_tts_ok.text
+                tts_body = r_tts_ok.json()
+                assert tts_body["lang"] == "vi"
+                assert tts_body["audio_base64"].startswith("data:audio/mpeg;base64,")
+
+            r_tts_fail = await client.post(
+                "/api/tts",
+                json={"text": "Hãy kiểm tra lại.", "lang": "vi"},
+            )
+            assert r_tts_fail.status_code == 503, r_tts_fail.text
+            assert r_tts_fail.json()["error_code"] == "TTS_UNAVAILABLE"
 
     # 9. CUDA DLL 추론 오류 -> CPU int8 자동 폴백 확인
     if is_real_speech:

@@ -37,6 +37,8 @@ from app.schemas import (
     JobSlots,
     TermExplanation,
     TranslateVoiceResponse,
+    TTSRequest,
+    TTSResponse,
     WorkNoteRequest,
     WorkNoteResponse,
     WorkNoteTask,
@@ -339,6 +341,19 @@ async def health() -> HealthResponse:
             tts=tts_service.status_label(),
         ),
     )
+
+
+@app.post("/api/tts", response_model=TTSResponse)
+async def synthesize_tts(req: TTSRequest) -> TTSResponse:
+    """무음 폴백 WAV이거나 캐시가 유실된 카드에서 온디맨드로 실제 뉴럴 MP3를 재합성한다."""
+    audio_base64 = await tts_service.synthesize_real_base64(req.text, lang=req.lang)
+    if not audio_base64:
+        raise APIError(
+            status_code=503,
+            error_code="TTS_UNAVAILABLE",
+            message="음성 합성에 일시적으로 실패했습니다. 잠시 후 듣기를 다시 눌러 주세요.",
+        )
+    return TTSResponse(lang=req.lang, audio_base64=audio_base64)
 
 
 @app.post("/api/translate-voice", response_model=TranslateVoiceResponse)

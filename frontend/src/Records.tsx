@@ -15,6 +15,11 @@ export function Notes({ notes, player, feedback, back }: {
     <p>현장 통역에서 대화를 마치면 작업 순서와 주의사항을 정리해 드려요.</p>
     <button className="primary" onClick={() => back()}>통역 시작하기</button></div>
   const n = item.value
+  const noteSummaryVi = [
+    n.title_vi,
+    ...n.tasks.slice(0, 4).map(t => t.text_vi ? `Bước ${t.step}: ${t.text_vi}` : '').filter(Boolean),
+    n.done_criteria_vi,
+  ].filter(Boolean).join('. ')
   return <div className="noteGrid">
     <aside className="panel noteList" aria-label="저장한 작업노트">
       {notes.map(note => <button key={note.key} aria-pressed={selected === note.key}
@@ -26,7 +31,7 @@ export function Notes({ notes, player, feedback, back }: {
     </aside>
     <article className="panel note">
       <div className="row spread"><div><h2>{n.title_ko}</h2><p lang="vi">{n.title_vi}</p></div>
-        <Listen player={player} id={item.key} data={n.tts_summary_base64} label="요약 듣기 · Nghe"/></div>
+        <Listen player={player} id={item.key} data={n.tts_summary_base64} text={noteSummaryVi} lang="vi" label="요약 듣기 · Nghe"/></div>
       <section className="steps"><h3><ClipboardList size={21}/>작업 순서 · Các bước</h3>
         <ol>{n.tasks.map((task, i) => <li key={i}><span>{task.step}</span><div>{task.text_ko}<p lang="vi">{task.text_vi}</p></div></li>)}</ol>
       </section>
@@ -53,7 +58,7 @@ export function Request({ turns, player, locked }: { turns: Turn[], player: Play
       <div className="ask">
         <h3><Clock3 size={18}/>{job?.is_completed ? '조건 확인 완료' : job ? '추가 질문' : '어떤 일손이 필요하세요?'}</h3>
         <p>{job?.reply_text ?? '날짜와 장소, 작목, 인원을 편하게 말씀하세요. 빠진 내용은 다시 물어볼게요.'}</p>
-        {last && <Listen id={last.key} data={last.value.reply_audio_base64} player={player} disabled={locked} label="다시 듣기"/>}
+        {last && <Listen id={last.key} data={last.value.reply_audio_base64} text={last.value.reply_text} lang="ko" player={player} disabled={locked} label="다시 듣기"/>}
       </div>
       {job?.is_completed && <div className="workers"><h3><UsersRound/>추천 인력 · 가상</h3>
         <p>시연용 후보이며 실제 배치는 이루어지지 않아요.</p>

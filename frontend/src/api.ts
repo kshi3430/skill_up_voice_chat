@@ -1,6 +1,6 @@
 import * as examples from './demo'
 import { z } from 'zod'
-import { healthSchema, jobSchema, messageSchema, noteSchema, type Message, type Slots, type Speaker } from './contracts'
+import { healthSchema, jobSchema, messageSchema, noteSchema, ttsSchema, type Message, type Slots, type Speaker } from './contracts'
 
 export const CUSTOM_BASE_KEY = 'oneulbat.api_base'
 const envBase = (import.meta.env.VITE_API_BASE_URL ?? '').trim().replace(/\/+$/, '')
@@ -141,6 +141,11 @@ function recording(audio?: Blob) {
 }
 
 export const health = () => request('health', healthSchema)
+
+export async function synthesizeSpeech(text: string, lang: 'ko' | 'vi'): Promise<string> {
+  const result = await request('tts', ttsSchema, JSON.stringify({ text, lang }))
+  return result.audio_base64
+}
 
 function inferCropHint(messages: Message[]): string {
   for (let i = messages.length - 1; i >= 0; i--) {

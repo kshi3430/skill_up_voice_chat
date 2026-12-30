@@ -41,12 +41,12 @@ export function Modal({ close, children, title, danger = false }: {
   </dialog>
 }
 
-export function Listen({ player, id, data, label, disabled }: {
-  player: Player, id: string, data?: string | null, label: string, disabled?: boolean
+export function Listen({ player, id, data, label, disabled, text, lang }: {
+  player: Player, id: string, data?: string | null, label: string, disabled?: boolean, text?: string, lang?: 'ko' | 'vi'
 }) {
   const playing = player.playing === id
   return <button type="button" className="listen" aria-pressed={playing} disabled={disabled}
-    onClick={() => player.play(id, data)}>
+    onClick={() => player.play(id, data, text, lang)}>
     {playing ? <Square size={16} fill="currentColor"/> : <Volume2 size={20}/>}
     {playing ? '멈추기' : label}
   </button>

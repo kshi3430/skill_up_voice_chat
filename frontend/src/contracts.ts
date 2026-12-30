@@ -16,6 +16,10 @@ const audio = z.string().regex(speechData).nullish().catch('')
 export const healthSchema = z.object({
   status: text, models: z.object({ stt: text, llm: text, tts: text }),
 })
+export const ttsSchema = z.object({
+  lang: z.enum(['ko', 'vi']),
+  audio_base64: z.string().regex(speechData),
+})
 export const messageSchema = z.object({
   message_id: text, speaker: speakerSchema,
   source_lang: z.enum(['ko', 'vi']), target_lang: z.enum(['ko', 'vi']),

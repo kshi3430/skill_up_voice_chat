@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from collections import OrderedDict
 import io
 import logging
 import re
@@ -14,6 +15,10 @@ logger = logging.getLogger(__name__)
 _CODE_BLOCK_RE = re.compile(r"```[\s\S]*?```")
 _INLINE_CODE_RE = re.compile(r"`([^`]*)`")
 _MD_SYMBOLS_RE = re.compile(r"[*_~#>|]+")
+_PAREN_HANGUL_RE = re.compile(r"[\(\[\{（][^\)\]\}）]*[가-힣ㄱ-ㅎㅏ-ㅣ]+[^\)\]\}）]*[\)\]\}）]")
+_HANGUL_RE = re.compile(r"[가-힣ㄱ-ㅎㅏ-ㅣ]+")
+_SEPARATOR_RE = re.compile(r"\s*(?:/|→|->)\s*")
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 _EMOJI_RE = re.compile(
     "["
     "\U0001F300-\U0001FAFF"
@@ -23,19 +28,34 @@ _EMOJI_RE = re.compile(
     flags=re.UNICODE,
 )
 _MULTI_SPACE_RE = re.compile(r"\s+")
+_MULTI_COMMA_RE = re.compile(r"(?:,\s*){2,}")
 
 
-def clean_text_for_speech(text: str, max_chars: int = 800) -> str:
-    """마크다운·이모지 기호를 제거하고 TTS가 자연스럽게 읽도록 정리."""
+def clean_text_for_speech(text: str, lang: str = "ko", max_chars: int = 800) -> str:
+    """마크다운·이모지·혼용 기호를 제거하고 TTS가 안정적으로 읽도록 정리.
+
+    베트남어(lang='vi') 단일 언어 뉴럴 보이스는 한글 병기(예: '(중심과)')나 슬래시/화살표가
+    섞이면 간헐적으로 빈 오디오나 WebSocket 오류를 반환하므로 한글 병기와 특수 구분자를 제거한다.
+    """
     cleaned = _CODE_BLOCK_RE.sub(" ", text or "")
     cleaned = _INLINE_CODE_RE.sub(r"\1", cleaned)
     cleaned = _MD_SYMBOLS_RE.sub(" ", cleaned)
     cleaned = _EMOJI_RE.sub(" ", cleaned)
+    if lang == "vi":
+        cleaned = _PAREN_HANGUL_RE.sub(" ", cleaned)
+        cleaned = _HANGUL_RE.sub(" ", cleaned)
+    cleaned = _SEPARATOR_RE.sub(", ", cleaned)
     cleaned = cleaned.replace("\r\n", "\n").replace("\n", ", ")
+    cleaned = _MULTI_COMMA_RE.sub(", ", cleaned)
     cleaned = _MULTI_SPACE_RE.sub(" ", cleaned).strip(" ,")
     if len(cleaned) > max_chars:
         cleaned = cleaned[:max_chars].rsplit(" ", 1)[0] + "."
     return cleaned
+
+
+def _split_sentences(text: str) -> list[str]:
+    parts = [p.strip(" ,") for p in _SENTENCE_SPLIT_RE.split(text) if p.strip(" ,")]
+    return parts if len(parts) > 1 else [text]
 
 
 def make_silent_wav_base64(duration_sec: float = 0.25, sample_rate: int = 16000) -> str:
@@ -53,7 +73,36 @@ def make_silent_wav_base64(duration_sec: float = 0.25, sample_rate: int = 16000)
 
 
 class TTSService:
-    """edge-tts 기반 한·베트남어 뉴럴 음성 합성 서비스 (VRAM 0GB, 오프라인 무음 WAV 자동 폴백)."""
+    """edge-tts 기반 한·베트남어 뉴럴 음성 합성 서비스 (VRAM 0GB, LRU 캐시·중복 병합·재시도·무음 폴백)."""
+
+    _MAX_CACHE_ITEMS = 128
+
+    def __init__(self) -> None:
+        self._cache: OrderedDict[tuple[str, str], str] = OrderedDict()
+        self._inflight: dict[tuple[str, str], asyncio.Future[str | None]] = {}
+
+    def clear_cache(self) -> None:
+        """인메모리 MP3 LRU 캐시 및 진행 중 맵을 초기화한다 (테스트 격리·운영 관리용)."""
+        self._cache.clear()
+        self._inflight.clear()
+
+    def cache_size(self) -> int:
+        return len(self._cache)
+
+    def _get_cached(self, key: tuple[str, str]) -> str | None:
+        val = self._cache.get(key)
+        if val is not None:
+            self._cache.move_to_end(key)
+        return val
+
+    def _put_cached(self, key: tuple[str, str], uri: str) -> None:
+        # 실제 MP3 data URI만 캐시하고 무음 폴백 WAV나 실패 결과는 캐시하지 않는다.
+        if not uri.startswith("data:audio/mpeg;base64,"):
+            return
+        self._cache[key] = uri
+        self._cache.move_to_end(key)
+        while len(self._cache) > self._MAX_CACHE_ITEMS:
+            self._cache.popitem(last=False)
 
     def _voice_candidates(self, lang: str) -> list[str]:
         if lang == "vi":
@@ -76,23 +125,99 @@ class TTSService:
             raise RuntimeError("Empty audio buffer from edge-tts")
         return bytes(buf)
 
-    async def synthesize_base64(self, raw_text: str, lang: str = "ko") -> str:
-        """정상 시 data:audio/mpeg;base64,..., 실패·오프라인 시 무음 data:audio/wav;base64,... 반환."""
-        spoken = clean_text_for_speech(raw_text)
-        if not spoken:
-            return make_silent_wav_base64()
-
-        for voice_id in self._voice_candidates(lang):
+    async def _try_synthesize_with_voice(self, spoken: str, voice_id: str, lang: str) -> bytes | None:
+        # 1) 일시 순단 대비 최대 2회 시도 (0.35초 백오프)
+        for attempt in range(2):
             try:
-                audio_bytes = await asyncio.wait_for(
+                return await asyncio.wait_for(
                     self._synthesize_once(spoken, voice_id),
                     timeout=settings.tts_timeout_sec,
                 )
-                b64 = base64.b64encode(audio_bytes).decode("ascii")
-                return f"data:audio/mpeg;base64,{b64}"
             except Exception as exc:
-                logger.warning("TTS synthesis failed (lang=%s, voice=%s): %s", lang, voice_id, exc)
+                logger.warning(
+                    "TTS synthesis failed (lang=%s, voice=%s, attempt=%d): %s",
+                    lang,
+                    voice_id,
+                    attempt + 1,
+                    exc,
+                )
+                if attempt == 0:
+                    await asyncio.sleep(0.35)
 
+        # 2) 여러 문장이 합쳐진 긴 텍스트가 실패할 경우 문장별 분할 합성 후 MP3 바이트 병합
+        sentences = _split_sentences(spoken)
+        if len(sentences) > 1:
+            merged = bytearray()
+            for idx, sentence in enumerate(sentences):
+                try:
+                    chunk_bytes = await asyncio.wait_for(
+                        self._synthesize_once(sentence, voice_id),
+                        timeout=settings.tts_timeout_sec,
+                    )
+                    merged.extend(chunk_bytes)
+                except Exception as exc:
+                    logger.warning(
+                        "TTS chunk synthesis failed (lang=%s, voice=%s, part=%d/%d): %s",
+                        lang,
+                        voice_id,
+                        idx + 1,
+                        len(sentences),
+                        exc,
+                    )
+                    return None
+            if merged:
+                return bytes(merged)
+        return None
+
+    async def synthesize_real_base64(self, raw_text: str, lang: str = "ko") -> str | None:
+        """실제 뉴럴 MP3 data URI 합성을 시도하고, 성공 시 캐싱하며 실패 시 None을 반환한다."""
+        spoken = clean_text_for_speech(raw_text, lang=lang)
+        if not spoken:
+            # 한글 병기만 제거되어 빈 문자열이 된 경우 원문(기호 정제)으로 1회 추가 시도
+            if lang == "vi":
+                spoken = clean_text_for_speech(raw_text, lang="ko")
+            if not spoken:
+                return None
+
+        cache_key = (lang, spoken)
+        cached = self._get_cached(cache_key)
+        if cached is not None:
+            return cached
+
+        existing = self._inflight.get(cache_key)
+        if existing is not None and not existing.done():
+            return await asyncio.shield(existing)
+
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[str | None] = loop.create_future()
+        self._inflight[cache_key] = future
+
+        try:
+            result: str | None = None
+            for voice_id in self._voice_candidates(lang):
+                audio_bytes = await self._try_synthesize_with_voice(spoken, voice_id, lang)
+                if audio_bytes:
+                    b64 = base64.b64encode(audio_bytes).decode("ascii")
+                    result = f"data:audio/mpeg;base64,{b64}"
+                    self._put_cached(cache_key, result)
+                    break
+            if not future.done():
+                future.set_result(result)
+            return result
+        except Exception as exc:
+            if not future.done():
+                future.set_result(None)
+            logger.warning("TTS unexpected failure (lang=%s): %s", lang, exc)
+            return None
+        finally:
+            if self._inflight.get(cache_key) is future:
+                self._inflight.pop(cache_key, None)
+
+    async def synthesize_base64(self, raw_text: str, lang: str = "ko") -> str:
+        """정상 시 data:audio/mpeg;base64,..., 실패·오프라인 시 무음 data:audio/wav;base64,... 반환."""
+        real_uri = await self.synthesize_real_base64(raw_text, lang=lang)
+        if real_uri:
+            return real_uri
         logger.warning("All TTS voices failed for lang=%s; returning silent WAV fallback.", lang)
         return make_silent_wav_base64()
 

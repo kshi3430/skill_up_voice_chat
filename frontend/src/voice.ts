@@ -1,37 +1,129 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
-import { storedAudio } from './storage'
-import { demo } from './api'
+import { storedAudio, storeAudio } from './storage'
+import { isDemo, synthesizeSpeech } from './api'
 import { speechData } from './contracts'
 
 const playbackFailed = '음성을 재생하지 못했어요. 듣기 버튼을 다시 눌러 주세요.'
 const audioMissing = '저장된 음성이 없어요. 화면에서 내용을 확인해 주세요.'
 
+/**
+ * 백엔드가 edge-tts 오프라인/실패 폴백으로 돌려주는 0.25초 무음 WAV data URI인지 판별한다.
+ * data:audio/mpeg;base64,...(MP3)는 항상 false이므로 실제 뉴럴 음성은 영향받지 않는다.
+ */
+export function isSilentWavDataUri(src?: string | null): boolean {
+  if (!src || !src.startsWith('data:audio/wav;base64,')) return false
+  try {
+    const b64 = src.slice('data:audio/wav;base64,'.length)
+    const binary = atob(b64)
+    if (binary.length <= 44 || binary.length > 24000) return false
+    for (let i = 44; i < binary.length; i++) {
+      if (binary.charCodeAt(i) !== 0) return false
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function isUsableAudioDataUri(src?: string | null): src is string {
+  return !!src && speechData.test(src) && !isSilentWavDataUri(src)
+}
+
+function speakWithBrowser(text: string, lang: 'ko' | 'vi', onEnd: () => void): boolean {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return false
+  const cleaned = text.trim()
+  if (!cleaned) return false
+  try {
+    const synth = window.speechSynthesis
+    const voices = synth.getVoices()
+    const prefix = lang === 'vi' ? 'vi' : 'ko'
+    const matched = voices.find(v => v.lang.toLowerCase().startsWith(prefix))
+    if (!matched) return false
+
+    const utter = new SpeechSynthesisUtterance(cleaned)
+    utter.voice = matched
+    utter.lang = matched.lang
+    utter.rate = 0.96
+    utter.onend = onEnd
+    utter.onerror = onEnd
+    synth.cancel()
+    synth.speak(utter)
+    return true
+  } catch {
+    return false
+  }
+}
+
 export function usePlayer(warn: Dispatch<SetStateAction<string>>) {
   const current = useRef<HTMLAudioElement | null>(null)
+  const playingKeyRef = useRef('')
+  const usingSynthRef = useRef(false)
   const sequence = useRef(0)
   const [playing, setPlaying] = useState('')
   const stop = useCallback(() => {
     sequence.current++
     current.current?.pause()
     current.current = null
+    if (usingSynthRef.current && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try { window.speechSynthesis.cancel() } catch { /* ignore */ }
+    }
+    usingSynthRef.current = false
+    playingKeyRef.current = ''
     setPlaying('')
   }, [])
   useEffect(() => stop, [stop])
 
-  async function play(key: string, data?: string | null) {
+  async function play(key: string, data?: string | null, fallbackText?: string, fallbackLang: 'ko' | 'vi' = 'vi') {
+    const activelyPlayingSame =
+      playingKeyRef.current === key && (
+        usingSynthRef.current ||
+        (!!current.current && !current.current.paused && !current.current.ended)
+      )
     stop()
-    if (playing === key) return
+    if (activelyPlayingSame) return
+
     const id = sequence.current
     try {
-      const initial = demo && key === 'starter'
-      const src = initial ? '/demo/thin.wav' : data || await storedAudio(key)
-      if (id !== sequence.current) return
-      if (!initial && !speechData.test(src ?? '')) {
-        warn(audioMissing)
-        return
+      const initial = isDemo() && key === 'starter'
+      let src: string | null | undefined = initial ? '/demo/thin.wav' : data
+
+      if (!initial && !isUsableAudioDataUri(src)) {
+        const cached = await storedAudio(key)
+        if (id !== sequence.current) return
+        if (isUsableAudioDataUri(cached)) src = cached
+        else src = ''
       }
-      const audio = new Audio(src)
+
+      if (!initial && !isUsableAudioDataUri(src)) {
+        const trimmedFallback = fallbackText?.trim() || ''
+        if (!isDemo() && trimmedFallback) {
+          try {
+            const fresh = await synthesizeSpeech(trimmedFallback, fallbackLang)
+            if (id !== sequence.current) return
+            if (isUsableAudioDataUri(fresh)) {
+              src = fresh
+              storeAudio(key, fresh).catch(() => {})
+            }
+          } catch {
+            if (id !== sequence.current) return
+          }
+        }
+        if (!isUsableAudioDataUri(src)) {
+          if (trimmedFallback && speakWithBrowser(trimmedFallback, fallbackLang, () => { if (id === sequence.current) stop() })) {
+            usingSynthRef.current = true
+            playingKeyRef.current = key
+            setPlaying(key)
+            warn(message => message === playbackFailed || message === audioMissing ? '' : message)
+            return
+          }
+          warn(audioMissing)
+          return
+        }
+      }
+
+      const audio = new Audio(src!)
       current.current = audio
+      playingKeyRef.current = key
       audio.onended = () => { if (id === sequence.current) stop() }
       setPlaying(key)
       await audio.play()
@@ -40,6 +132,14 @@ export function usePlayer(warn: Dispatch<SetStateAction<string>>) {
       }
     } catch {
       if (id === sequence.current) {
+        const trimmedFallback = fallbackText?.trim() || ''
+        if (trimmedFallback && speakWithBrowser(trimmedFallback, fallbackLang, () => { if (id === sequence.current) stop() })) {
+          usingSynthRef.current = true
+          playingKeyRef.current = key
+          setPlaying(key)
+          warn(message => message === playbackFailed || message === audioMissing ? '' : message)
+          return
+        }
         stop()
         warn(playbackFailed)
       }

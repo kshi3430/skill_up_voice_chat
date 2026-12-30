@@ -26,7 +26,7 @@ function Utterance({ entry, player, locked }: { entry: Entry, player: Player, lo
     <div className="translation">
       <div className="row spread">
         <div className="row"><Flag farmer={!ko}/><b>{ko ? 'Tiếng Việt' : '한국어'}</b></div>
-        <Listen player={player} disabled={locked} id={entry.key} data={m.audio_base64} label="듣기"/>
+        <Listen player={player} disabled={locked} id={entry.key} data={m.audio_base64} text={m.translated_text} lang={m.target_lang} label="듣기"/>
       </div>
       <p lang={m.target_lang}>{m.translated_text}</p>
     </div>

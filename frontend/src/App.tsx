@@ -5,7 +5,7 @@ import { Modal, Station } from './Controls'
 import { Conversation, Safety } from './Conversation'
 import { Notes, Request } from './Records'
 import { empty, eraseAudio, forget, load, save, saveNote, stampEntry, storeAudio, type State } from './storage'
-import { useMic, usePlayer } from './voice'
+import { isUsableAudioDataUri, useMic, usePlayer } from './voice'
 import { formatApiBaseLabel, getApiBase, health, isDemo, job, setApiBase, summarize, translate } from './api'
 
 const pages = [
@@ -71,9 +71,9 @@ export default function App() {
   }, [page])
 
   function audioError() { storageWarn('합성 음성을 보관하지 못했어요. 브라우저 저장 공간을 확인해 주세요.') }
-  function received(key: string, data?: string | null) {
-    storeAudio(key, data).catch(audioError)
-    if (autoplay) void player.play(key, data)
+  function received(key: string, data?: string | null, fallbackText?: string, fallbackLang: 'ko' | 'vi' = 'vi') {
+    if (isUsableAudioDataUri(data)) storeAudio(key, data).catch(audioError)
+    if (autoplay) void player.play(key, data, fallbackText, fallbackLang)
   }
   function showResults() {
     if (matchMedia('(max-width: 800px)').matches)
@@ -104,7 +104,7 @@ export default function App() {
     const entry = { ...stampEntry(), crop: entryCrop, value }
     patch({ messages: [...messages, entry] })
     hold(null)
-    received(entry.key, value.audio_base64)
+    received(entry.key, value.audio_base64, value.translated_text, value.target_lang)
     showResults()
   }
   function talk(who: Speaker, risk = false, audio?: Blob, textInput?: string, daily = false) {
@@ -128,7 +128,12 @@ export default function App() {
       set(next)
       forget(entries).catch(audioError)
       navigate('notes')
-      if (autoplay) void player.play(item.key, value.tts_summary_base64)
+      const noteSummaryVi = [
+        value.title_vi,
+        ...value.tasks.slice(0, 4).map(t => t.text_vi ? `Bước ${t.step}: ${t.text_vi}` : '').filter(Boolean),
+        value.done_criteria_vi,
+      ].filter(Boolean).join('. ')
+      if (autoplay) void player.play(item.key, value.tts_summary_base64, noteSummaryVi, 'vi')
     })
   }
   function requestWorkers(audio?: Blob, textInput?: string) {
@@ -136,7 +141,7 @@ export default function App() {
       const value = await job(currentJob?.updated_slots ?? null, audio, textInput)
       const next = { ...stampEntry(), value }
       patch({ turns: [...turns, next] })
-      received(next.key, value.reply_audio_base64)
+      received(next.key, value.reply_audio_base64, value.reply_text, 'ko')
       if (results.current) results.current.querySelector('.scroll')!.scrollTop = 0
       showResults()
     })
