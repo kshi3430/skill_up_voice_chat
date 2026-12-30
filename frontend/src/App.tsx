@@ -6,7 +6,7 @@ import { Conversation, Safety } from './Conversation'
 import { Notes, Request } from './Records'
 import { empty, eraseAudio, forget, load, save, saveNote, stampEntry, storeAudio, type State } from './storage'
 import { isUsableAudioDataUri, useMic, usePlayer } from './voice'
-import { formatApiBaseLabel, getApiBase, health, isDemo, job, setApiBase, summarize, translate } from './api'
+import { formatApiBaseLabel, getApiBase, getLastTiming, health, isDemo, job, prefetchSpeech, setApiBase, summarize, translate } from './api'
 
 const pages = [
   { id: 'talk', label: '현장 통역', icon: Languages },
@@ -74,6 +74,9 @@ export default function App() {
   function received(key: string, data?: string | null, fallbackText?: string, fallbackLang: 'ko' | 'vi' = 'vi') {
     if (isUsableAudioDataUri(data)) storeAudio(key, data).catch(audioError)
     if (autoplay) void player.play(key, data, fallbackText, fallbackLang)
+    else if (!isDemo() && !isUsableAudioDataUri(data) && fallbackText) {
+      void prefetchSpeech(key, fallbackText, fallbackLang, storeAudio)
+    }
   }
   function showResults() {
     if (matchMedia('(max-width: 800px)').matches)
@@ -111,8 +114,13 @@ export default function App() {
     setSpeaker(who)
     void run('통역하는 중', async () => {
       const value = await translate(who, entries.map(e => e.value), audio, risk, textInput, daily)
-      if (needsCheck(value)) hold(value)
-      else deliver(value)
+      if (needsCheck(value)) {
+        hold(value)
+        // 안전 확인 모달을 읽는 동안 백그라운드로 음성만 미리 합성(자동 재생은 확인 후에만 수행)
+        if (!isDemo() && !isUsableAudioDataUri(value.audio_base64)) {
+          void prefetchSpeech(null, value.translated_text, value.target_lang)
+        }
+      } else deliver(value)
     })
   }
   function finish() {
@@ -134,6 +142,9 @@ export default function App() {
         value.done_criteria_vi,
       ].filter(Boolean).join('. ')
       if (autoplay) void player.play(item.key, value.tts_summary_base64, noteSummaryVi, 'vi')
+      else if (!isDemo() && !isUsableAudioDataUri(value.tts_summary_base64) && noteSummaryVi) {
+        void prefetchSpeech(item.key, noteSummaryVi, 'vi', storeAudio)
+      }
     })
   }
   function requestWorkers(audio?: Blob, textInput?: string) {
@@ -221,6 +232,20 @@ export default function App() {
       <h3>{status}</h3>
       <p>{formatApiBaseLabel()}</p>
       {!demoMode && typeof server === 'object' && <div className="models">{Object.entries(server.models).map(([name, model]) => <span key={name}>{name.toUpperCase()} · {model}</span>)}</div>}
+      {!demoMode && typeof server === 'object' && server.diagnostics && (() => {
+        const d = server.diagnostics
+        const t = getLastTiming()
+        const serverTiming = t ?? (d.last_timings_ms && Object.keys(d.last_timings_ms).length ? d.last_timings_ms : null)
+        const sec = (ms?: number) => typeof ms === 'number' ? `${(ms / 1000).toFixed(2)}초` : '-'
+        return <div className="diagnosticsBox" style={{ marginTop: 8, padding: '8px 10px', borderRadius: 10, background: 'rgba(15, 23, 42, 0.04)', fontSize: 12.5, lineHeight: 1.55 }}>
+          <div><b>STT 실행</b> · {d.stt_device || 'auto'} ({d.stt_compute_type || 'auto'}) · beam {d.stt_beam_size ?? 1}</div>
+          {d.stt_device === 'cpu' && <div style={{ color: '#b45309' }}>⚠ CPU 모드로 동작 중입니다. GPU 속도를 확인해 주세요.</div>}
+          {d.stt_fallback_reason && <div style={{ color: '#b45309' }}>{d.stt_fallback_reason}</div>}
+          {serverTiming && <div>
+            <b>최근 응답 속도</b> · 체감 {sec(serverTiming.client_ms ?? serverTiming.total_ms)} (STT {sec(serverTiming.stt_ms)} · LLM {sec(serverTiming.llm_ms)})
+          </div>}
+        </div>
+      })()}
       <div className="serverEditor">
         <div className="serverPresets">
           <button type="button" className="outline" onClick={() => applyServerUrl('.')}>현재 접속 서버</button>

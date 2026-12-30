@@ -257,6 +257,7 @@ class STTService:
             "model": settings.whisper_model,
             "device": device,
             "compute_type": compute_type,
+            "beam_size": settings.whisper_beam_size,
             "error": self._load_error,
             "fallback_reason": self._fallback_reason,
         }
@@ -266,13 +267,15 @@ class STTService:
         waveform: np.ndarray,
         language: str,
         initial_prompt: str | None = None,
+        beam_size: int | None = None,
     ) -> tuple[str, str, float]:
         assert self._model is not None
+        active_beam = max(1, int(beam_size if beam_size is not None else settings.whisper_beam_size))
         segments, info = self._model.transcribe(
             waveform,
             language=language,
             initial_prompt=initial_prompt,
-            beam_size=3,
+            beam_size=active_beam,
             condition_on_previous_text=False,
             no_speech_threshold=0.6,
             log_prob_threshold=-1.0,
@@ -305,6 +308,7 @@ class STTService:
         raw_bytes: bytes,
         language: str = "ko",
         initial_prompt: str | None = None,
+        beam_size: int | None = None,
     ) -> TranscriptionResult:
         start = time.perf_counter()
         waveform = decode_audio_bytes(raw_bytes, sampling_rate=16000)
@@ -329,6 +333,7 @@ class STTService:
                     waveform=waveform,
                     language=language,
                     initial_prompt=initial_prompt,
+                    beam_size=beam_size,
                 )
             except RuntimeError as exc:
                 if self._resolved_device == "cuda":
@@ -343,6 +348,7 @@ class STTService:
                         waveform=waveform,
                         language=language,
                         initial_prompt=initial_prompt,
+                        beam_size=beam_size,
                     )
                 else:
                     raise

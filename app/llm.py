@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
+import time
 from typing import Any
 
 import httpx
@@ -71,15 +73,41 @@ def parse_json_object(raw_text: str) -> dict[str, Any]:
 
 
 class LLMService:
-    """Ollama /api/chat 클라이언트 (keep_alive=-1 상시 로드, format='json' 구조화 출력 강제)."""
+    """Ollama /api/chat 클라이언트 (keep_alive=-1 상시 로드, 커넥션 풀 재사용, format='json')."""
+
+    def __init__(self) -> None:
+        self._client: httpx.AsyncClient | None = None
+        self._client_loop_id: int | None = None
+        self.last_metrics: dict[str, Any] = {}
+
+    def _get_client(self) -> httpx.AsyncClient:
+        loop_id = id(asyncio.get_running_loop())
+        if self._client is None or self._client.is_closed or self._client_loop_id != loop_id:
+            self._client = httpx.AsyncClient(
+                trust_env=False,
+                limits=httpx.Limits(max_keepalive_connections=8, max_connections=16),
+                timeout=httpx.Timeout(settings.ollama_timeout_sec, connect=5.0),
+            )
+            self._client_loop_id = loop_id
+        return self._client
+
+    async def aclose(self) -> None:
+        if self._client is not None and not self._client.is_closed:
+            try:
+                if self._client_loop_id == id(asyncio.get_running_loop()):
+                    await self._client.aclose()
+            except Exception:
+                pass
+        self._client = None
+        self._client_loop_id = None
 
     async def check_health(self) -> dict[str, Any]:
         url = f"{settings.ollama_base_url}/api/tags"
         try:
-            async with httpx.AsyncClient(timeout=2.0, trust_env=False) as client:
-                resp = await client.get(url)
-                resp.raise_for_status()
-                data = resp.json()
+            client = self._get_client()
+            resp = await client.get(url, timeout=2.0)
+            resp.raise_for_status()
+            data = resp.json()
             models = [m.get("name", "") for m in data.get("models", []) if m.get("name")]
             available = _is_model_matched(settings.ollama_model, models)
             return {
@@ -108,9 +136,9 @@ class LLMService:
             "options": {"num_ctx": settings.ollama_num_ctx},
         }
         try:
-            async with httpx.AsyncClient(timeout=90.0, trust_env=False) as client:
-                resp = await client.post(url, json=payload)
-                resp.raise_for_status()
+            client = self._get_client()
+            resp = await client.post(url, json=payload, timeout=90.0)
+            resp.raise_for_status()
             logger.info("Ollama model '%s' warmed up (keep_alive=%s).", settings.ollama_model, settings.ollama_keep_alive)
             return True
         except Exception as exc:
@@ -121,8 +149,13 @@ class LLMService:
         self,
         messages: list[dict[str, str]],
         temperature: float = 0.1,
+        *,
+        num_ctx: int | None = None,
+        num_predict: int | None = None,
     ) -> dict[str, Any]:
-        """Ollama /api/chat을 호출해 구조화된 JSON 객체를 반환한다."""
+        """Ollama /api/chat을 호출해 구조화된 JSON 객체를 반환하고 토큰·지연 메트릭을 기록한다."""
+        active_ctx = int(num_ctx if num_ctx is not None else settings.ollama_num_ctx)
+        active_predict = int(num_predict if num_predict is not None else settings.ollama_num_predict)
         payload: dict[str, Any] = {
             "model": settings.ollama_model,
             "messages": messages,
@@ -131,19 +164,17 @@ class LLMService:
             "keep_alive": settings.ollama_keep_alive,
             "options": {
                 "temperature": temperature,
-                "num_ctx": settings.ollama_num_ctx,
-                "num_predict": settings.ollama_num_predict,
+                "num_ctx": active_ctx,
+                "num_predict": active_predict,
             },
         }
         url = f"{settings.ollama_base_url}/api/chat"
+        started = time.perf_counter()
         try:
-            async with httpx.AsyncClient(
-                timeout=settings.ollama_timeout_sec,
-                trust_env=False,
-            ) as client:
-                resp = await client.post(url, json=payload)
-                resp.raise_for_status()
-                data = resp.json()
+            client = self._get_client()
+            resp = await client.post(url, json=payload, timeout=settings.ollama_timeout_sec)
+            resp.raise_for_status()
+            data = resp.json()
         except httpx.TimeoutException as exc:
             logger.warning("Ollama timeout after %.1fs", settings.ollama_timeout_sec)
             raise LLMTimeoutError("대화 모델 응답 시간이 초과되었습니다. 잠시 후 다시 시도해 주세요.") from exc
@@ -161,6 +192,21 @@ class LLMService:
         except ValueError as exc:
             logger.warning("Invalid HTTP JSON from Ollama")
             raise LLMServiceError("대화 모델 서버가 올바르지 않은 응답을 반환했습니다.") from exc
+
+        elapsed_ms = round((time.perf_counter() - started) * 1000.0, 1)
+        if isinstance(data, dict):
+            eval_count = int(data.get("eval_count") or 0)
+            prompt_eval_count = int(data.get("prompt_eval_count") or 0)
+            eval_dur_ns = int(data.get("eval_duration") or 0)
+            tok_per_sec = round((eval_count / (eval_dur_ns / 1e9)), 1) if eval_count > 0 and eval_dur_ns > 0 else 0.0
+            self.last_metrics = {
+                "llm_ms": elapsed_ms,
+                "prompt_tokens": prompt_eval_count,
+                "eval_tokens": eval_count,
+                "tok_per_sec": tok_per_sec,
+                "num_ctx": active_ctx,
+                "num_predict": active_predict,
+            }
 
         message = data.get("message") if isinstance(data, dict) else None
         content = message.get("content", "") if isinstance(message, dict) else ""

@@ -60,6 +60,7 @@ export function usePlayer(warn: Dispatch<SetStateAction<string>>) {
   const usingSynthRef = useRef(false)
   const sequence = useRef(0)
   const [playing, setPlaying] = useState('')
+  const [loading, setLoading] = useState('')
   const stop = useCallback(() => {
     sequence.current++
     current.current?.pause()
@@ -69,6 +70,7 @@ export function usePlayer(warn: Dispatch<SetStateAction<string>>) {
     }
     usingSynthRef.current = false
     playingKeyRef.current = ''
+    setLoading('')
     setPlaying('')
   }, [])
   useEffect(() => stop, [stop])
@@ -97,6 +99,7 @@ export function usePlayer(warn: Dispatch<SetStateAction<string>>) {
       if (!initial && !isUsableAudioDataUri(src)) {
         const trimmedFallback = fallbackText?.trim() || ''
         if (!isDemo() && trimmedFallback) {
+          setLoading(key)
           try {
             const fresh = await synthesizeSpeech(trimmedFallback, fallbackLang)
             if (id !== sequence.current) return
@@ -106,6 +109,8 @@ export function usePlayer(warn: Dispatch<SetStateAction<string>>) {
             }
           } catch {
             if (id !== sequence.current) return
+          } finally {
+            if (id === sequence.current) setLoading('')
           }
         }
         if (!isUsableAudioDataUri(src)) {
@@ -145,7 +150,7 @@ export function usePlayer(warn: Dispatch<SetStateAction<string>>) {
       }
     }
   }
-  return { play, stop, playing }
+  return { play, stop, playing, loading }
 }
 export type Player = ReturnType<typeof usePlayer>
 
@@ -216,9 +221,20 @@ export function useMic(onAudio: (file: Blob) => void, warn: (text: string) => vo
     active.current = s
     setPhase('permission')
     try {
-      s.stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      try {
+        s.stream = await navigator.mediaDevices.getUserMedia({
+          audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
+        })
+      } catch {
+        s.stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      }
       if (s !== active.current) { closeMic(s); return }
-      const recorder = s.recorder = new MediaRecorder(s.stream, { mimeType })
+      let recorder: MediaRecorder
+      try {
+        recorder = s.recorder = new MediaRecorder(s.stream, { mimeType, audioBitsPerSecond: 24000 })
+      } catch {
+        recorder = s.recorder = new MediaRecorder(s.stream, { mimeType })
+      }
       const chunks: Blob[] = []
       recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data) }
       recorder.onerror = () => {

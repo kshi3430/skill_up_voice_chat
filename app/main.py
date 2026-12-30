@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import threading
+import time
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -35,6 +36,7 @@ from app.schemas import (
     HealthResponse,
     JobRequestResponse,
     JobSlots,
+    RuntimeDiagnostics,
     TermExplanation,
     TranslateVoiceResponse,
     TTSRequest,
@@ -85,13 +87,69 @@ def _preload_stt_background() -> None:
         logger.warning("STT preload failed (will retry on first request): %s", exc)
 
 
+_last_timings_ms: dict[str, float] = {}
+
+
+def _record_pipeline_timing(
+    response: Response,
+    *,
+    endpoint: str,
+    stt_ms: float = 0.0,
+    llm_ms: float = 0.0,
+    guardrail_ms: float = 0.0,
+    tts_ms: float = 0.0,
+    total_ms: float = 0.0,
+    skip_tts: bool = False,
+) -> None:
+    stt_status = stt_service.status()
+    stt_device = str(stt_status.get("device") or "auto")
+    timing_payload: dict[str, Any] = {
+        "endpoint": endpoint,
+        "stt_ms": round(stt_ms, 1),
+        "llm_ms": round(llm_ms, 1),
+        "guardrail_ms": round(guardrail_ms, 1),
+        "tts_ms": round(tts_ms, 1),
+        "total_ms": round(total_ms, 1),
+        "skip_tts": skip_tts,
+        "stt_device": stt_device,
+    }
+    _last_timings_ms.clear()
+    _last_timings_ms.update(
+        {
+            "stt_ms": round(stt_ms, 1),
+            "llm_ms": round(llm_ms, 1),
+            "guardrail_ms": round(guardrail_ms, 1),
+            "tts_ms": round(tts_ms, 1),
+            "total_ms": round(total_ms, 1),
+        }
+    )
+    server_timing = (
+        f"stt;dur={stt_ms:.1f}, llm;dur={llm_ms:.1f}, "
+        f"guardrail;dur={guardrail_ms:.1f}, tts;dur={tts_ms:.1f}, total;dur={total_ms:.1f}"
+    )
+    response.headers["Server-Timing"] = server_timing
+    response.headers["X-Pipeline-Timing"] = json.dumps(timing_payload, ensure_ascii=True)
+    logger.info(
+        "[timing] %s stt=%.1fms(%s) llm=%.1fms guardrail=%.1fms tts=%.1fms(skip=%s) total=%.1fms",
+        endpoint,
+        stt_ms,
+        stt_device,
+        llm_ms,
+        guardrail_ms,
+        tts_ms,
+        skip_tts,
+        total_ms,
+    )
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     logger.info(
-        "오늘밭 AI 서버 설정 — HOST=%s PORT=%s STT=%s LLM=%s (ctx=%d, keep_alive=%s) TTS=%s/%s PRELOAD=%s",
+        "오늘밭 AI 서버 설정 — HOST=%s PORT=%s STT=%s(beam=%d) LLM=%s (ctx=%d, keep_alive=%s) TTS=%s/%s PRELOAD=%s",
         settings.host,
         settings.port,
         settings.whisper_model,
+        settings.whisper_beam_size,
         settings.ollama_model,
         settings.ollama_num_ctx,
         settings.ollama_keep_alive,
@@ -108,6 +166,7 @@ async def lifespan(_app: FastAPI):
     finally:
         if warmup_task is not None and not warmup_task.done():
             warmup_task.cancel()
+        await llm_service.aclose()
 
 
 app = FastAPI(
@@ -125,6 +184,7 @@ app.add_middleware(
     allow_credentials=False if "*" in _cors_origins else True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Server-Timing", "X-Pipeline-Timing"],
 )
 
 
@@ -204,10 +264,10 @@ async def _resolve_input_text(
     text_override: str | None,
     language: str,
     initial_prompt: str | None,
-) -> str:
-    """text_override가 있으면 즉시 반환하고, 없으면 업로드 오디오를 STT로 변환한다."""
+) -> tuple[str, float]:
+    """text_override가 있으면 즉시 반환하고, 없으면 업로드 오디오를 STT로 변환해 (text, stt_ms)를 반환한다."""
     if text_override is not None and text_override.strip():
-        return text_override.strip()
+        return text_override.strip(), 0.0
 
     if audio is None:
         raise APIError(
@@ -231,6 +291,7 @@ async def _resolve_input_text(
             message=f"오디오 파일 크기는 최대 {settings.max_audio_bytes // (1024 * 1024)}MB까지 가능합니다.",
         )
 
+    t0 = time.perf_counter()
     try:
         stt_res = await run_in_threadpool(
             stt_service.transcribe_bytes,
@@ -251,6 +312,7 @@ async def _resolve_input_text(
             error_code="INTERNAL_ERROR",
             message=f"음성 인식 처리 중 오류가 발생했습니다: {exc}",
         ) from exc
+    stt_ms = (time.perf_counter() - t0) * 1000.0
 
     if not stt_res.text.strip():
         raise APIError(
@@ -258,7 +320,7 @@ async def _resolve_input_text(
             error_code="STT_EMPTY_AUDIO",
             message="음성이 인식되지 않았습니다. 버튼을 누른 상태로 다시 말씀해 주세요.",
         )
-    return stt_res.text.strip()
+    return stt_res.text.strip(), stt_ms
 
 
 def _parse_job_slots(raw_slots: str) -> JobSlots:
@@ -333,6 +395,7 @@ async def favicon() -> Response:
 @app.get("/api/health", response_model=HealthResponse)
 async def health() -> HealthResponse:
     llm_health = await llm_service.check_health()
+    stt_info = stt_service.status()
     return HealthResponse(
         status="ok",
         models=HealthModels(
@@ -340,13 +403,26 @@ async def health() -> HealthResponse:
             llm=str(llm_health.get("status", "offline")),
             tts=tts_service.status_label(),
         ),
+        diagnostics=RuntimeDiagnostics(
+            stt_model=str(stt_info.get("model", settings.whisper_model)),
+            stt_device=str(stt_info.get("device", "auto")),
+            stt_compute_type=str(stt_info.get("compute_type", "auto")),
+            stt_beam_size=int(stt_info.get("beam_size", settings.whisper_beam_size)),
+            stt_fallback_reason=stt_info.get("fallback_reason"),
+            llm_model=settings.ollama_model,
+            tts_cache_size=tts_service.cache_size(),
+            last_timings_ms=dict(_last_timings_ms),
+        ),
     )
 
 
 @app.post("/api/tts", response_model=TTSResponse)
-async def synthesize_tts(req: TTSRequest) -> TTSResponse:
-    """무음 폴백 WAV이거나 캐시가 유실된 카드에서 온디맨드로 실제 뉴럴 MP3를 재합성한다."""
+async def synthesize_tts(req: TTSRequest, response: Response) -> TTSResponse:
+    """무음 폴백 WAV이거나 캐시가 유실된 카드·비동기 재생 요청에서 실제 뉴럴 MP3를 합성한다."""
+    t0 = time.perf_counter()
     audio_base64 = await tts_service.synthesize_real_base64(req.text, lang=req.lang)
+    tts_ms = (time.perf_counter() - t0) * 1000.0
+    response.headers["Server-Timing"] = f"tts;dur={tts_ms:.1f}"
     if not audio_base64:
         raise APIError(
             status_code=503,
@@ -358,53 +434,58 @@ async def synthesize_tts(req: TTSRequest) -> TTSResponse:
 
 @app.post("/api/translate-voice", response_model=TranslateVoiceResponse)
 async def translate_voice(
+    response: Response,
     speaker: str = Form("farmer"),
     crop: str = Form("auto"),
     context: str = Form(""),
+    skip_tts: bool = Form(False),
     audio: UploadFile | None = File(None),
     text_override: str | None = Form(None),
 ) -> TranslateVoiceResponse:
+    total_t0 = time.perf_counter()
     spk = _normalize_speaker(speaker)
     requested_crop = (crop or "auto").strip()
     explicit_crop = requested_crop if requested_crop in VALID_CROPS and requested_crop != "기타" else None
 
-    # 1단: 수동 선택 없이도 4대 작목·사투리·일상 표현이 담긴 동적 initial_prompt 주입 후 STT 수행
+    # 1단: 수동 선택 없이도 4대 작목·사투리·일상 표현이 담긴 압축 initial_prompt 주입 후 STT 수행
     stt_prompt = knowledge_base.build_stt_initial_prompt(crop=explicit_crop or "auto", speaker=spk)
     source_lang = "ko" if spk == "farmer" else "vi"
     target_lang = "vi" if spk == "farmer" else "ko"
-    source_text = await _resolve_input_text(
+    source_text, stt_ms = await _resolve_input_text(
         audio=audio,
         text_override=text_override,
         language=source_lang,
         initial_prompt=stt_prompt,
     )
 
-    # 2단: 발화 + 직전 맥락에서 작목 자동 추론 → CPU 인메모리 하이브리드 검색
+    # 2단: 발화 + 직전 맥락에서 작목 자동 추론 → 상위 3개 용어만 압축 검색 (안전매뉴얼은 가드레일에서 0ms 처리)
     inferred_crop = explicit_crop or knowledge_base.infer_crop_from_text(source_text, context)
-    agri_hits = knowledge_base.search_agri_terms(query=source_text, crop=inferred_crop or "auto", top_k=6)
-    input_scan = scan_risk_inputs(source_text)
-    safety_hits = knowledge_base.search_safety_manuals(
-        query=source_text,
-        category=input_scan.category if input_scan.category != "none" else None,
-        top_k=2,
-    )
+    agri_hits = knowledge_base.search_agri_terms(query=source_text, crop=inferred_crop or "auto", top_k=3)
 
-    # 3단: 작목/일상대화 자동 판별 → normalized_ko 선 복원 → 베트남어/한국어 생성
+    # 3단: 슬림 JSON 생성 (농가 4필드 / 근로자 3필드) — 나머지 필드는 파이썬이 0ms 조립
     messages = build_translate_messages(
         source_text=source_text,
         speaker=spk,
         crop=inferred_crop,
         context=context,
         agri_hits=agri_hits,
-        safety_hits=safety_hits,
+        slim=True,
     )
+    llm_t0 = time.perf_counter()
     try:
-        llm_out = await llm_service.chat_json(messages=messages, temperature=0.1)
+        llm_out = await llm_service.chat_json(
+            messages=messages,
+            temperature=0.1,
+            num_ctx=2048,
+            num_predict=320,
+        )
     except LLMTimeoutError as exc:
         raise APIError(status_code=504, error_code="LLM_TIMEOUT", message=str(exc)) from exc
     except LLMServiceError as exc:
         raise APIError(status_code=503, error_code="INTERNAL_ERROR", message=str(exc)) from exc
+    llm_ms = (time.perf_counter() - llm_t0) * 1000.0
 
+    guardrail_t0 = time.perf_counter()
     detected_crop = _normalize_detected_crop(
         str(llm_out.get("detected_crop") or ""),
         fallback=inferred_crop,
@@ -414,15 +495,18 @@ async def translate_voice(
     if detected_crop == "일상" and inferred_crop and knowledge_base.infer_crop_from_text(source_text):
         detected_crop = inferred_crop
 
-    normalized_ko = str(llm_out.get("normalized_ko") or source_text).strip()
-    translated_text = str(llm_out.get("translated_text") or normalized_ko).strip()
+    if spk == "worker":
+        translated_text = str(llm_out.get("translated_text") or llm_out.get("normalized_ko") or source_text).strip()
+        normalized_ko = str(llm_out.get("normalized_ko") or translated_text).strip()
+    else:
+        normalized_ko = str(llm_out.get("normalized_ko") or source_text).strip()
+        translated_text = str(llm_out.get("translated_text") or normalized_ko).strip()
     korean_summary = str(llm_out.get("korean_summary") or normalized_ko).strip()
 
     raw_actions = llm_out.get("action_guide")
     action_guide = [str(a).strip() for a in raw_actions if str(a).strip()] if isinstance(raw_actions, list) else []
 
-    # Zod min(1) 계약 방어: term/meaning 둘 다 비어 있지 않도록 정제·보충
-    # 일상대화로 판별된 경우 농작업 용어를 억지로 자동 주입하지 않음
+    # Zod min(1) 계약 방어: LLM이 terms_explained를 생략하면 파이썬 사전 매칭 결과로 0ms 조립
     agri_meaning_map = {str(h.item["term"]).strip(): str(h.item["meaning_ko"]).strip() for h in agri_hits}
     raw_terms = llm_out.get("terms_explained")
     terms_explained: list[TermExplanation] = []
@@ -440,7 +524,8 @@ async def translate_voice(
                 continue
             terms_explained.append(TermExplanation(term=term, meaning=meaning))
     if not terms_explained and agri_hits and detected_crop != "일상":
-        for h in agri_hits[:3]:
+        qualified_hits = [h for h in agri_hits if h.matched_alias or h.score >= 3.0]
+        for h in qualified_hits[:3]:
             term = str(h.item.get("term") or "").strip()
             meaning = str(h.item.get("meaning_ko") or "").strip()
             if term and meaning:
@@ -455,8 +540,23 @@ async def translate_voice(
         target_lang=target_lang,
         llm_safety_alert=llm_alert,
     )
+    guardrail_ms = (time.perf_counter() - guardrail_t0) * 1000.0
 
-    audio_base64 = await tts_service.synthesize_base64(translated_text, lang=target_lang)
+    tts_t0 = time.perf_counter()
+    audio_base64 = "" if skip_tts else await tts_service.synthesize_base64(translated_text, lang=target_lang)
+    tts_ms = 0.0 if skip_tts else (time.perf_counter() - tts_t0) * 1000.0
+    total_ms = (time.perf_counter() - total_t0) * 1000.0
+
+    _record_pipeline_timing(
+        response,
+        endpoint="/api/translate-voice",
+        stt_ms=stt_ms,
+        llm_ms=llm_ms,
+        guardrail_ms=guardrail_ms,
+        tts_ms=tts_ms,
+        total_ms=total_ms,
+        skip_tts=skip_tts,
+    )
 
     return TranslateVoiceResponse(
         message_id=f"msg_{uuid.uuid4().hex[:8]}",
@@ -476,7 +576,8 @@ async def translate_voice(
 
 
 @app.post("/api/work-note", response_model=WorkNoteResponse)
-async def create_work_note(req: WorkNoteRequest) -> WorkNoteResponse:
+async def create_work_note(req: WorkNoteRequest, response: Response) -> WorkNoteResponse:
+    total_t0 = time.perf_counter()
     msg_dicts = [m.model_dump() for m in req.messages if m.source_text.strip() or m.translated_text.strip()]
     joined_msgs = " ".join(f"{m['source_text']} {m['translated_text']}" for m in msg_dicts)
     requested_crop = (req.crop or "auto").strip()
@@ -487,12 +588,14 @@ async def create_work_note(req: WorkNoteRequest) -> WorkNoteResponse:
     )
     messages = build_work_note_messages(crop=hint_crop, messages=msg_dicts)
 
+    llm_t0 = time.perf_counter()
     try:
         llm_out = await llm_service.chat_json(messages=messages, temperature=0.1)
     except LLMTimeoutError as exc:
         raise APIError(status_code=504, error_code="LLM_TIMEOUT", message=str(exc)) from exc
     except LLMServiceError as exc:
         raise APIError(status_code=503, error_code="INTERNAL_ERROR", message=str(exc)) from exc
+    llm_ms = (time.perf_counter() - llm_t0) * 1000.0
 
     llm_crop = str(llm_out.get("crop") or "").strip()
     if llm_crop in VALID_CROPS:
@@ -545,14 +648,27 @@ async def create_work_note(req: WorkNoteRequest) -> WorkNoteResponse:
     done_ko = str(llm_out.get("done_criteria_ko") or "").strip() or "지정된 구역의 작업 지시를 모두 마치면 완료"
     done_vi = str(llm_out.get("done_criteria_vi") or "").strip() or "Hoàn thành khi thực hiện xong toàn bộ hướng dẫn tại khu vực được giao"
 
-    # 근로자 재확인용 베트남어 요약 음성 생성
+    # 근로자 재확인용 베트남어 요약 음성 생성 (skip_tts=True면 비동기 후속 합성)
     tts_parts = [title_vi]
     for task in tasks[:4]:
         if task.text_vi:
             tts_parts.append(f"Bước {task.step}: {task.text_vi}")
     if done_vi:
         tts_parts.append(done_vi)
-    tts_summary_base64 = await tts_service.synthesize_base64(". ".join(tts_parts), lang="vi")
+    tts_t0 = time.perf_counter()
+    tts_summary_base64 = "" if req.skip_tts else await tts_service.synthesize_base64(". ".join(tts_parts), lang="vi")
+    tts_ms = 0.0 if req.skip_tts else (time.perf_counter() - tts_t0) * 1000.0
+    total_ms = (time.perf_counter() - total_t0) * 1000.0
+    _record_pipeline_timing(
+        response,
+        endpoint="/api/work-note",
+        stt_ms=0.0,
+        llm_ms=llm_ms,
+        guardrail_ms=0.0,
+        tts_ms=tts_ms,
+        total_ms=total_ms,
+        skip_tts=req.skip_tts,
+    )
 
     date_tag = datetime.now().strftime("%Y%m%d")
     return WorkNoteResponse(
@@ -573,18 +689,20 @@ async def create_work_note(req: WorkNoteRequest) -> WorkNoteResponse:
 
 @app.post("/api/job-request", response_model=JobRequestResponse)
 async def job_request(
+    response: Response,
     current_slots: str = Form("{}"),
+    skip_tts: bool = Form(False),
     audio: UploadFile | None = File(None),
     text_override: str | None = Form(None),
 ) -> JobRequestResponse:
+    total_t0 = time.perf_counter()
     existing_slots = _parse_job_slots(current_slots)
 
     stt_prompt = (
-        "경북 의성군 농가 일손 요청 대화입니다. "
-        "사과, 마늘, 자두, 복숭아, 안계면, 의성읍, 봉양면, 내일, 모레, 세 명, 네 명, "
-        "아침 8시부터 5시까지, 초보 가능, 숙련자 필요."
+        "경북 의성군 농가 일손 요청: 사과, 마늘, 자두, 복숭아, 안계면, 의성읍, 봉양면, "
+        "내일, 모레, 세 명, 네 명, 8시부터 5시, 초보 가능, 숙련자."
     )
-    transcript = await _resolve_input_text(
+    transcript, stt_ms = await _resolve_input_text(
         audio=audio,
         text_override=text_override,
         language="ko",
@@ -592,12 +710,19 @@ async def job_request(
     )
 
     messages = build_job_request_messages(transcript=transcript, current_slots=existing_slots)
+    llm_t0 = time.perf_counter()
     try:
-        llm_out = await llm_service.chat_json(messages=messages, temperature=0.1)
+        llm_out = await llm_service.chat_json(
+            messages=messages,
+            temperature=0.1,
+            num_ctx=1536,
+            num_predict=220,
+        )
     except LLMTimeoutError as exc:
         raise APIError(status_code=504, error_code="LLM_TIMEOUT", message=str(exc)) from exc
     except LLMServiceError as exc:
         raise APIError(status_code=503, error_code="INTERNAL_ERROR", message=str(exc)) from exc
+    llm_ms = (time.perf_counter() - llm_t0) * 1000.0
 
     raw_updated = llm_out.get("updated_slots")
     updated_slots = _coerce_slots(
@@ -631,7 +756,20 @@ async def job_request(
             missing_ko = ", ".join(field_labels.get(f, f) for f in missing_fields)
             reply_text = f"확인했습니다. 추가로 {missing_ko}만 말씀해 주세요."
 
-    reply_audio_base64 = await tts_service.synthesize_base64(reply_text, lang="ko")
+    tts_t0 = time.perf_counter()
+    reply_audio_base64 = "" if skip_tts else await tts_service.synthesize_base64(reply_text, lang="ko")
+    tts_ms = 0.0 if skip_tts else (time.perf_counter() - tts_t0) * 1000.0
+    total_ms = (time.perf_counter() - total_t0) * 1000.0
+    _record_pipeline_timing(
+        response,
+        endpoint="/api/job-request",
+        stt_ms=stt_ms,
+        llm_ms=llm_ms,
+        guardrail_ms=0.0,
+        tts_ms=tts_ms,
+        total_ms=total_ms,
+        skip_tts=skip_tts,
+    )
 
     return JobRequestResponse(
         transcript=transcript,

@@ -159,9 +159,21 @@
     }
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
+        });
+      } catch (_) {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      }
       const chunks = [];
-      const recorder = new MediaRecorder(stream);
+      let recorder;
+      try {
+        recorder = new MediaRecorder(stream, { audioBitsPerSecond: 24000 });
+      } catch (_) {
+        recorder = new MediaRecorder(stream);
+      }
       state.recorder = recorder;
       state.recordingTarget = target;
 
@@ -293,7 +305,17 @@
       el("msgCount").textContent = String(state.messages.length);
       renderTranslateCard(data);
       playAudioDataUri(data.audio_base64);
-      statusEl.textContent = "완료되었습니다.";
+      const tHeader = res.headers.get("X-Pipeline-Timing");
+      if (tHeader) {
+        try {
+          const t = JSON.parse(tHeader);
+          statusEl.textContent = `완료 (STT ${Math.round(t.stt_ms)}ms · LLM ${Math.round(t.llm_ms)}ms · 총 ${Math.round(t.total_ms)}ms)`;
+        } catch (_) {
+          statusEl.textContent = "완료되었습니다.";
+        }
+      } else {
+        statusEl.textContent = "완료되었습니다.";
+      }
     } catch (err) {
       renderErrorCard(el("translateFeed"), { error_code: "NETWORK", message: err.message });
       statusEl.textContent = "서버 연결 실패";
@@ -451,7 +473,15 @@
 
       area.prepend(card);
       playAudioDataUri(data.reply_audio_base64);
-      statusEl.textContent = data.is_completed ? "접수 완료! 추천 후보가 표시되었습니다." : "추가 항목을 말씀해 주세요.";
+      const tHeader = res.headers.get("X-Pipeline-Timing");
+      let suffix = "";
+      if (tHeader) {
+        try {
+          const t = JSON.parse(tHeader);
+          suffix = ` (STT ${Math.round(t.stt_ms)}ms · LLM ${Math.round(t.llm_ms)}ms · 총 ${Math.round(t.total_ms)}ms)`;
+        } catch (_) {}
+      }
+      statusEl.textContent = (data.is_completed ? "접수 완료! 추천 후보가 표시되었습니다." : "추가 항목을 말씀해 주세요.") + suffix;
     } catch (err) {
       renderErrorCard(area, { error_code: "NETWORK", message: err.message });
       statusEl.textContent = "서버 연결 실패";

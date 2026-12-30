@@ -281,13 +281,11 @@ class DomainKnowledgeBase:
         return hits[:top_k]
 
     def build_stt_initial_prompt(self, crop: str = "auto", speaker: str = "farmer") -> str:
-        """faster-whisper 호출 시 의성 작목 용어·경북 사투리·일상 표현을 initial_prompt로 동적 주입."""
+        """faster-whisper 호출 시 의성 작목 용어·경북 사투리·일상 표현을 압축해 initial_prompt로 동적 주입."""
         if speaker == "worker":
             return (
-                "Hội thoại hằng ngày và làm nông tại Uiseong, Hàn Quốc: "
-                "ăn cơm chưa, nghỉ một chút, uống nước, đi vệ sinh, hôm nay mệt không, "
-                "tỉa quả, bọc túi, rút ngồng tỏi, làm cỏ, đào rãnh, phun thuốc trừ sâu, "
-                "pha loãng 500 lần, thùng nhựa thu hoạch, kéo tỉa quả."
+                "Uiseong nông trại, hội thoại: ăn cơm chưa, nghỉ ngơi, uống nước, "
+                "tỉa quả, bọc túi, rút ngồng tỏi, làm cỏ, đào rãnh, phun thuốc trừ sâu, 500 lần."
             )
 
         raw_crop = (crop or "auto").strip()
@@ -304,16 +302,15 @@ class DomainKnowledgeBase:
             elif cat == "dialect":
                 dialect_terms.append(term)
 
-        crop_terms = list(dict.fromkeys(crop_terms))[:16]
-        dialect_terms = list(dict.fromkeys(dialect_terms))[:12]
+        crop_terms = list(dict.fromkeys(crop_terms))[:10]
+        dialect_terms = list(dict.fromkeys(dialect_terms))[:8]
 
-        scope_label = "사과·마늘·자두·복숭아 농작업 및 일상 대화" if is_auto else f"{raw_crop} 농작업 및 일상 대화"
+        scope_label = "사과·마늘·자두·복숭아" if is_auto else raw_crop
         return (
-            f"경북 의성 {scope_label} 현장입니다. "
-            f"일상 표현: 안녕하세요, 식사하셨어요, 물 마시고 쉬세요, 고생했어요, 화장실, 점심시간. "
-            f"주요 농업 용어: {', '.join(crop_terms)}. "
-            f"경북 사투리: {', '.join(dialect_terms)}. "
-            "농약 희석 배율, 500배, 1000배, 15분, 20리터, 예초기, 사다리, 폭염."
+            f"의성 {scope_label}·일상: 안녕하세요, 식사하셨어요, 쉬세요. "
+            f"용어: {', '.join(crop_terms)}. "
+            f"사투리: {', '.join(dialect_terms)}. "
+            "농약, 500배, 1000배, 15분, 20L, 예초기, 폭염."
         )
 
 

@@ -68,6 +68,7 @@ class Settings:
     whisper_model: str = os.getenv("WHISPER_MODEL", "large-v3-turbo")
     whisper_device: str = os.getenv("WHISPER_DEVICE", "auto")
     whisper_compute_type: str = os.getenv("WHISPER_COMPUTE_TYPE", "auto")
+    whisper_beam_size: int = max(1, _parse_int("WHISPER_BEAM_SIZE", 1))
     max_audio_bytes: int = _parse_int("MAX_AUDIO_MB", 20) * 1024 * 1024
 
     # LLM (Ollama)

@@ -14,7 +14,18 @@ const strings = z.array(z.string())
 export const speechData = /^data:audio\/(?:mpeg|wav);base64,[a-z0-9+/]+=*$/i
 const audio = z.string().regex(speechData).nullish().catch('')
 export const healthSchema = z.object({
-  status: text, models: z.object({ stt: text, llm: text, tts: text }),
+  status: text,
+  models: z.object({ stt: text, llm: text, tts: text }),
+  diagnostics: z.object({
+    stt_model: z.string().optional(),
+    stt_device: z.string().optional(),
+    stt_compute_type: z.string().optional(),
+    stt_beam_size: z.number().optional(),
+    stt_fallback_reason: z.string().nullable().optional(),
+    llm_model: z.string().optional(),
+    tts_cache_size: z.number().optional(),
+    last_timings_ms: z.record(z.string(), z.number()).optional(),
+  }).nullish(),
 })
 export const ttsSchema = z.object({
   lang: z.enum(['ko', 'vi']),

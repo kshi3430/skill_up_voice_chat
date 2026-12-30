@@ -241,17 +241,30 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000
 
 ---
 
-## 테스트 및 검증
+## 속도 최적화 아키텍처 (품질 무손실)
+
+1. **텍스트 선반환 + 비동기 TTS 분리 (`skip_tts=true` + `POST /api/tts`)**: 프론트엔드는 통역·작업노트·일손 접수 시 텍스트·안전 확인 모달을 즉시 띄우고, 백그라운드로 `/api/tts`(인메모리 MP3 LRU 캐시 + 중복 요청 병합)를 호출합니다. (`skip_tts` 미지정 시 기존 인라인 `audio_base64` 반환으로 하위 호환 유지)
+2. **LLM 슬림 JSON 생성 + 파이썬 0ms 조립**: `gemma3:12b` 모델은 그대로 유지하면서, 파이썬 사전·가드레일이 0ms로 정확히 채우는 `safety_alert`, `terms_explained`, `korean_summary` 및 근로자 발화 중복 필드를 LLM 출력에서 제외하고 `num_ctx=2048`/`num_predict=320`과 `httpx.AsyncClient` 커넥션 풀을 재사용합니다.
+3. **STT `beam_size=1` + 저비트레이트 녹음**: `large-v3-turbo`에 최적화된 `WHISPER_BEAM_SIZE=1`, 압축 `initial_prompt`, 브라우저 `MediaRecorder` 24kbps 모노 녹음으로 지연과 터널 업로드 용량을 함께 줄입니다.
+4. **실시간 진단**: 응답 헤더(`Server-Timing`, `X-Pipeline-Timing`), `/api/health`의 `diagnostics`, 설정 모달에서 STT 디바이스(`cuda`/`cpu`)와 구간별 소요 시간을 바로 확인할 수 있습니다.
+
+## 테스트 및 벤치마크 검증
 
 ```bash
 # 문법 및 정적 검사
-python3 -m py_compile app/*.py tests/*.py
+python3 -m py_compile app/*.py tests/*.py scripts/benchmark_optimization.py
 node --check static/app.js
 
-# 테스트 실행 (셋 중 편한 방법 사용)
+# 백엔드 통합 테스트 실행 (셋 중 편한 방법 사용)
 pytest -v
 python3 -m unittest discover -s tests -v
 python3 tests/test_backend.py
+
+# 최적화 전·후 품질·속도 비교 벤치마크 (Windows RTX A4000 실측)
+python scripts/benchmark_optimization.py
+
+# Ollama 없이 파이프라인·채점 로직만 검증
+python scripts/benchmark_optimization.py --dry-run
 ```
 
 ---

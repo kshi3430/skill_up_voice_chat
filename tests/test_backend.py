@@ -232,7 +232,8 @@ async def test_audio_and_api_integration() -> None:
     assert "1" in vi_cleaned and "500" in vi_cleaned and "Chỉ giữ lại" in vi_cleaned, vi_cleaned
     assert "/" not in vi_cleaned and "->" not in vi_cleaned, vi_cleaned
 
-    # edge-tts 1차 일시 실패 후 재시도 성공 시 MP3 반환 검증
+    # edge-tts 1차 일시 실패 후 재시도 성공 시 MP3 반환 검증 + 동일 텍스트 2회 호출 LRU 캐시 히트 검증
+    tts_service.clear_cache()
     synth_calls = 0
 
     async def flaky_tts_once(text: str, voice_id: str) -> bytes:
@@ -246,24 +247,32 @@ async def test_audio_and_api_integration() -> None:
         retry_uri = await tts_service.synthesize_base64("Chỉ giữ lại 1 quả chính (중심과).", lang="vi")
         assert retry_uri.startswith("data:audio/mpeg;base64,"), retry_uri[:40]
         assert synth_calls == 2, synth_calls
+        # 두 번째 호출은 인메모리 LRU 캐시 히트로 _synthesize_once를 추가 호출하지 않아야 함
+        cached_uri = await tts_service.synthesize_base64("Chỉ giữ lại 1 quả chính (중심과).", lang="vi")
+        assert cached_uri == retry_uri
+        assert synth_calls == 2, f"Expected cache hit (2 calls), got {synth_calls}"
+        assert tts_service.cache_size() == 1
 
-    # edge-tts 오프라인/실패 시 무음 WAV base64 자동 폴백 검증 (500 중단 방지)
+    # edge-tts 오프라인/실패 시 무음 WAV base64 자동 폴백 검증 (500 중단 방지, 캐시 미저장)
+    tts_service.clear_cache()
     with patch.object(tts_service, "_synthesize_once", side_effect=RuntimeError("Network down")):
         fallback_uri = await tts_service.synthesize_base64("테스트 음성", lang="vi")
         assert fallback_uri.startswith("data:audio/wav;base64,"), fallback_uri[:40]
-    print("[PASS] 4. PyAV WebM/WAV 디코딩, 베트남어 TTS 정제·재시도 및 오프라인 무음 WAV 폴백")
+        assert tts_service.cache_size() == 0
+    print("[PASS] 4. PyAV WebM/WAV 디코딩, 베트남어 TTS 정제·재시도·LRU 캐시 및 오프라인 무음 WAV 폴백")
 
     # LLM 모킹 및 기본 설정 검증 (Ollama 미가동 샌드박스에서도 전체 API 스키마·흐름 검증)
     assert settings.ollama_model == "gemma3:12b", settings.ollama_model
     assert settings.ollama_timeout_sec == 55.0, settings.ollama_timeout_sec
     assert settings.ollama_num_ctx == 4096, settings.ollama_num_ctx
     assert settings.ollama_num_predict == 768, settings.ollama_num_predict
+    assert settings.whisper_beam_size == 1, settings.whisper_beam_size
     assert settings.cors_origins == ("*",), settings.cors_origins
 
     async def fake_health():
         return {"reachable": True, "model": settings.ollama_model, "model_available": True, "status": "ready"}
 
-    async def fake_chat_json(messages, temperature=0.1):
+    async def fake_chat_json(messages, temperature=0.1, **_kwargs):
         sys_msg = messages[0]["content"]
         usr_msg = messages[1]["content"]
         if "오늘의 작업노트" in sys_msg:
@@ -330,9 +339,9 @@ async def test_audio_and_api_integration() -> None:
     captured_stt_args: list[tuple[str, str | None]] = []
     orig_transcribe = stt_service.transcribe_bytes
 
-    def spy_transcribe(raw_bytes: bytes, language: str = "ko", initial_prompt: str | None = None):
+    def spy_transcribe(raw_bytes: bytes, language: str = "ko", initial_prompt: str | None = None, beam_size: int | None = None):
         captured_stt_args.append((language, initial_prompt))
-        return orig_transcribe(raw_bytes, language=language, initial_prompt=initial_prompt)
+        return orig_transcribe(raw_bytes, language=language, initial_prompt=initial_prompt, beam_size=beam_size)
 
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
@@ -365,6 +374,9 @@ async def test_audio_and_api_integration() -> None:
             assert r_health.headers.get("access-control-allow-private-network") == "true"
             h_body = r_health.json()
             assert h_body["status"] == "ok" and set(h_body["models"].keys()) == {"stt", "llm", "tts"}
+            assert isinstance(h_body.get("diagnostics"), dict)
+            assert h_body["diagnostics"]["stt_beam_size"] == settings.whisper_beam_size
+            assert h_body["diagnostics"]["llm_model"] == settings.ollama_model
 
             # 3. POST /api/translate-voice (text_override: 농가)
             r_tr = await client.post(
@@ -488,7 +500,7 @@ async def test_audio_and_api_integration() -> None:
                 assert r_to.json()["error_code"] == "LLM_TIMEOUT"
 
             # 8-2. Zod min(1) 방어 검증: 불완전 LLM 출력(빈 meaning, 빈 text_vi/done_criteria) 보정
-            async def incomplete_llm(messages, temperature=0.1):
+            async def incomplete_llm(messages, temperature=0.1, **_kwargs):
                 sys_msg = messages[0]["content"]
                 if "오늘의 작업노트" in sys_msg:
                     return {
@@ -527,7 +539,7 @@ async def test_audio_and_api_integration() -> None:
                 assert z2_body["done_criteria_ko"].strip() and z2_body["done_criteria_vi"].strip()
 
             # 8-3. crop 파라미터 없이 일상대화 & 마늘 자동 판별 & work-note 자동 작목 확정 검증
-            async def auto_crop_llm(messages, temperature=0.1):
+            async def auto_crop_llm(messages, temperature=0.1, **_kwargs):
                 sys_msg = messages[0]["content"]
                 usr_msg = messages[1]["content"]
                 if "오늘의 작업노트" in sys_msg:
@@ -585,6 +597,8 @@ async def test_audio_and_api_integration() -> None:
                 assert r_auto_note.json()["crop"] == "마늘"
 
             # 8-4. POST /api/tts 온디맨드 재합성 성공(200 MP3) 및 완전 실패(503 TTS_UNAVAILABLE) 검증
+            tts_service.clear_cache()
+
             async def ok_tts_once(text: str, voice_id: str) -> bytes:
                 assert "중심과" not in text
                 return b"ID3-ondemand-mp3"
@@ -599,12 +613,88 @@ async def test_audio_and_api_integration() -> None:
                 assert tts_body["lang"] == "vi"
                 assert tts_body["audio_base64"].startswith("data:audio/mpeg;base64,")
 
+            tts_service.clear_cache()
             r_tts_fail = await client.post(
                 "/api/tts",
                 json={"text": "Hãy kiểm tra lại.", "lang": "vi"},
             )
             assert r_tts_fail.status_code == 503, r_tts_fail.text
             assert r_tts_fail.json()["error_code"] == "TTS_UNAVAILABLE"
+
+            # 8-5. 슬림 JSON(4키/3키) + skip_tts=true 비동기 분리 + 타이밍 헤더 검증
+            async def slim_llm(messages, temperature=0.1, **_kwargs):
+                sys_msg = messages[0]["content"]
+                if "오늘의 작업노트" in sys_msg:
+                    return {
+                        "crop": "사과",
+                        "title_ko": "적과 작업",
+                        "title_vi": "Tỉa quả táo",
+                        "tasks": [{"step": 1, "text_ko": "중심과 1개 남기기", "text_vi": "Giữ lại 1 quả chính"}],
+                        "done_criteria_ko": "지정 줄 완료",
+                        "done_criteria_vi": "Hoàn thành hàng chỉ định",
+                    }
+                if "일손 요청서" in sys_msg:
+                    return {
+                        "updated_slots": {"date": "내일", "location": "안계면", "crop": "사과", "headcount": 2, "work_time": None, "experience_level": None},
+                        "reply_text": "작업 시간과 숙련도만 알려 주세요.",
+                    }
+                if "근로자 베트남어 발화" in messages[1]["content"]:
+                    return {
+                        "detected_crop": "기타",
+                        "translated_text": "농약이 손에 묻었습니다. 몇 분 씻어야 합니까?",
+                        "action_guide": ["15분 이상 흐르는 물로 세척"],
+                    }
+                return {
+                    "detected_crop": "사과",
+                    "normalized_ko": "적과할 때 중심과 하나만 남기고 농약은 500배로 희석하세요.",
+                    "translated_text": "Khi tỉa quả táo giữ lại 1 quả chính và pha thuốc trừ sâu 500 lần.",
+                    "action_guide": ["중심과 1개만 남기기", "농약 500배 희석 확인"],
+                }
+
+            with patch.object(llm_service, "chat_json", side_effect=slim_llm):
+                r_slim_f = await client.post(
+                    "/api/translate-voice",
+                    data={
+                        "speaker": "farmer",
+                        "skip_tts": "true",
+                        "text_override": "적가할 때 중심가 하나만 냉기소 농약 오백배로 타서 치소.",
+                    },
+                )
+                assert r_slim_f.status_code == 200, r_slim_f.text
+                sf = r_slim_f.json()
+                assert sf["audio_base64"] == ""
+                assert sf["detected_crop"] == "사과"
+                assert sf["safety_alert"]["is_risk"] is True
+                assert sf["safety_alert"]["require_confirm"] is True
+                assert sf["korean_summary"] == sf["normalized_ko"]
+                assert len(sf["terms_explained"]) >= 1
+                assert "server-timing" in r_slim_f.headers and "x-pipeline-timing" in r_slim_f.headers
+                t_meta = json.loads(r_slim_f.headers["x-pipeline-timing"])
+                assert t_meta["skip_tts"] is True and t_meta["tts_ms"] == 0.0
+
+                r_slim_w = await client.post(
+                    "/api/translate-voice",
+                    data={"speaker": "worker", "skip_tts": "true", "text_override": "Thuốc trừ sâu dính vào tay tôi."},
+                )
+                assert r_slim_w.status_code == 200, r_slim_w.text
+                sw = r_slim_w.json()
+                assert sw["audio_base64"] == ""
+                assert sw["normalized_ko"] == sw["translated_text"]
+                assert sw["safety_alert"]["is_risk"] is True
+
+                r_slim_note = await client.post(
+                    "/api/work-note",
+                    json={"crop": "auto", "skip_tts": True, "messages": [{"speaker": "farmer", "source_text": "적과", "translated_text": "Tỉa quả"}]},
+                )
+                assert r_slim_note.status_code == 200, r_slim_note.text
+                assert r_slim_note.json()["tts_summary_base64"] == ""
+
+                r_slim_job = await client.post(
+                    "/api/job-request",
+                    data={"current_slots": "{}", "skip_tts": "true", "text_override": "내일 안계면 사과밭 2명"},
+                )
+                assert r_slim_job.status_code == 200, r_slim_job.text
+                assert r_slim_job.json()["reply_audio_base64"] == ""
 
     # 9. CUDA DLL 추론 오류 -> CPU int8 자동 폴백 확인
     if is_real_speech:
