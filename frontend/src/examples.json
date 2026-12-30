@@ -1,0 +1,20 @@
+{
+  "thin": "Mỗi chùm chỉ giữ lại một quả ở giữa. Hãy tỉa kỹ các quả còn lại.",
+  "tools": "Hãy dùng kéo tỉa quả và chừa lại cuống.",
+  "other": "Hãy cho nông sản vừa thu hoạch vào giỏ rồi mang đến chỗ có bóng râm.",
+  "worker": "가위로 자르나요, 손으로 따나요?",
+  "basket": "바구니를 어디에 놓을까요?",
+  "risk": "Hãy kiểm tra lại tỷ lệ pha thuốc được nhắc đến là năm trăm lần. Đừng bắt đầu khi chưa kiểm tra nhãn.",
+  "job1": "네, 내일 의성군 안계면 사과밭 세 명이군요. 작업 시간과 숙련자 필요 여부를 말씀해 주세요.",
+  "job2": "조건을 모두 확인했어요. 추천 인력을 확인해 주세요.",
+  "note": "Giữ lại một quả giữa mỗi chùm. Tỉa các quả còn lại. Cẩn thận để không làm hỏng quả ở giữa.",
+  "noteTools": "Dùng kéo để tỉa quả, chừa lại cuống và không làm hỏng quả ở giữa.",
+  "noteOther": "Cho nông sản vào giỏ. Mang giỏ đến chỗ có bóng râm. Tránh làm dập nông sản.",
+  "noteCheck": "Kiểm tra lại chỉ dẫn với chủ vườn trước khi bắt đầu.",
+  "noteBoth": "Giữ lại một quả ở giữa mỗi chùm. Dùng kéo tỉa các quả còn lại, chừa lại cuống. Tránh làm hỏng quả chính.",
+  "noteRisk": "Không được pha hoặc sử dụng thuốc khi chưa kiểm tra nhãn và xác nhận lại với chủ vườn. Giữ lại một quả giữa mỗi chùm. Tỉa các quả còn lại. Cẩn thận để không làm hỏng quả ở giữa.",
+  "noteToolsRisk": "Không được pha hoặc sử dụng thuốc khi chưa kiểm tra nhãn và xác nhận lại với chủ vườn. Dùng kéo để tỉa quả, chừa lại cuống và không làm hỏng quả ở giữa.",
+  "noteOtherRisk": "Không được pha hoặc sử dụng thuốc khi chưa kiểm tra nhãn và xác nhận lại với chủ vườn. Cho nông sản vào giỏ. Mang giỏ đến chỗ có bóng râm. Tránh làm dập nông sản.",
+  "noteCheckRisk": "Không được pha hoặc sử dụng thuốc khi chưa kiểm tra nhãn và xác nhận lại với chủ vườn. Kiểm tra lại chỉ dẫn với chủ vườn trước khi bắt đầu.",
+  "noteBothRisk": "Không được pha hoặc sử dụng thuốc khi chưa kiểm tra nhãn và xác nhận lại với chủ vườn. Giữ lại một quả ở giữa mỗi chùm. Dùng kéo tỉa các quả còn lại, chừa lại cuống. Tránh làm hỏng quả chính."
+}

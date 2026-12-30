@@ -1,0 +1,218 @@
+import { useEffect, useRef, useState } from 'react'
+import { ArrowUp, CheckCheck, CirclePlay, Languages, MessageCircle, NotebookText, RefreshCw, RotateCcw, Settings, ShieldAlert, UsersRound, Volume2, VolumeX, X } from 'lucide-react'
+import { needsCheck, type Crop, type Health, type Message, type Speaker } from './contracts'
+import { CropSelect, Modal, Station } from './Controls'
+import { Conversation, Safety } from './Conversation'
+import { Notes, Request } from './Records'
+import { empty, eraseAudio, forget, load, save, saveNote, stampEntry, storeAudio, type State } from './storage'
+import { useMic, usePlayer } from './voice'
+import { base, demo, health, job, summarize, translate } from './api'
+
+const pages = [
+  { id: 'talk', label: '현장 통역', icon: Languages },
+  { id: 'notes', label: '작업노트', icon: NotebookText },
+  { id: 'job', label: '일손 접수', icon: UsersRound },
+] as const
+type Page = typeof pages[number]['id']
+type Popup = 'settings' | 'clear' | 'reset' | 'erase' | null
+
+export default function App() {
+  const [state, set] = useState(load)
+  const savedNoteState = useRef<State | null>(null)
+  const [page, setPage] = useState<Page>('talk')
+  const [speaker, setSpeaker] = useState<Speaker>('farmer')
+  const [popup, setPopup] = useState<Popup>(null)
+  const [pending, hold] = useState<Message | null>(null)
+  const [busy, setBusy] = useState('')
+  const [error, warn] = useState('')
+  const [storageError, storageWarn] = useState('')
+  const [server, setServer] = useState<Health | 'wait' | 'offline'>('wait')
+  const results = useRef<HTMLDivElement>(null)
+  const player = usePlayer(warn)
+  const { crop, messages, notes, turns, autoplay } = state
+  const entries = messages.filter(m => m.crop === crop)
+  const currentJob = turns.at(-1)?.value
+  const isJob = page === 'job'
+  const complete = !!currentJob?.is_completed
+  const mic = useMic(blob => isJob ? requestWorkers(blob) : talk(speaker, false, blob), warn, player.stop)
+  const locked = !!busy || mic.phase !== 'idle' || !!pending
+  const ready = typeof server === 'object' && server.status === 'ok' && Object.values(server.models).every(s => s === 'ready')
+  const status = demo ? '시연 모드' : ready ? '서버 연결됨' : server === 'offline' ? '연결 실패' : server === 'wait' ? '연결 중' : '모델 준비 중'
+  function checkServer() {
+    setServer('wait')
+    health().then(setServer).catch(() => setServer('offline'))
+  }
+  useEffect(() => { if (!demo) checkServer() }, [])
+  useEffect(() => {
+    if (state === savedNoteState.current) {
+      savedNoteState.current = null
+      return
+    }
+    try { save(state) }
+    catch { storageWarn('이 기기에 저장하지 못했어요. 새로고침 전에 저장 공간을 확인해 주세요.') }
+  }, [state])
+  useEffect(() => {
+    document.title = '오늘밭 AI · ' + pages.find(p => p.id === page)!.label
+  }, [page])
+
+  function audioError() { storageWarn('합성 음성을 보관하지 못했어요. 브라우저 저장 공간을 확인해 주세요.') }
+  function received(key: string, data?: string | null) {
+    storeAudio(key, data).catch(audioError)
+    if (autoplay) void player.play(key, data)
+  }
+  function showResults() {
+    if (matchMedia('(max-width: 800px)').matches)
+      requestAnimationFrame(() => results.current?.scrollIntoView({ block: 'start' }))
+  }
+  function navigate(id: Page) {
+    player.stop()
+    warn('')
+    setPage(id)
+    window.scrollTo(0, 0)
+  }
+  function patch(update: Partial<State>) { set(s => ({ ...s, ...update })) }
+  function returnToTalk(noteCrop?: Crop) {
+    if (noteCrop) {
+      patch({ crop: noteCrop })
+      setSpeaker('farmer')
+    }
+    navigate('talk')
+  }
+  async function run(label: string, task: () => Promise<void>) {
+    player.stop()
+    warn('')
+    setBusy(label)
+    try { await task() }
+    catch (e) { warn(e instanceof Error ? e.message : '다시 시도해 주세요.') }
+    finally { setBusy('') }
+  }
+  function deliver(value: Message) {
+    const entry = { ...stampEntry(), crop, value }
+    patch({ messages: [...messages, entry] })
+    hold(null)
+    received(entry.key, value.audio_base64)
+    showResults()
+  }
+  function talk(who: Speaker, risk = false, audio?: Blob) {
+    setSpeaker(who)
+    void run('통역하는 중', async () => {
+      const value = await translate(crop, who, entries.map(e => e.value), audio, risk)
+      if (needsCheck(value)) hold(value)
+      else deliver(value)
+    })
+  }
+  function finish() {
+    void run('노트 정리 중', async () => {
+      const value = await summarize(crop, entries.map(e => e.value))
+      const item = { ...stampEntry(), value, feedback: null }
+      let next: State
+      try { next = await saveNote(state, item) }
+      catch {
+        throw new Error('작업노트를 저장하지 못했어요. 대화는 그대로예요. 저장 공간을 확인한 뒤 다시 시도해 주세요.')
+      }
+      savedNoteState.current = next
+      set(next)
+      forget(entries).catch(audioError)
+      navigate('notes')
+      if (autoplay) void player.play(item.key, value.tts_summary_base64)
+    })
+  }
+  function requestWorkers(audio?: Blob) {
+    void run('요청 확인 중', async () => {
+      const value = await job(currentJob?.updated_slots ?? null, audio)
+      const next = { ...stampEntry(), value }
+      patch({ turns: [...turns, next] })
+      received(next.key, value.reply_audio_base64)
+      if (results.current) results.current.querySelector('.scroll')!.scrollTop = 0
+      showResults()
+    })
+  }
+  function open(which: Popup) { player.stop(); warn(''); setPopup(which) }
+  function clearRecords() {
+    if (popup === 'erase') {
+      storageWarn('')
+      set(empty())
+      eraseAudio().catch(audioError)
+      setSpeaker('farmer')
+      navigate('talk')
+    } else if (popup === 'reset') {
+      patch({ turns: [] })
+      forget(turns).catch(audioError)
+    } else {
+      patch({ messages: messages.filter(m => m.crop !== crop) })
+      forget(entries).catch(audioError)
+    }
+    setPopup(null)
+  }
+
+  return <>
+    <header><div className="wrap bar">
+      <div className="brand"><img src="/mark.svg" alt=""/>오늘밭 <span>AI</span></div>
+      <nav aria-label="주 메뉴">{pages.map(p =>
+        <button key={p.id} aria-current={page === p.id ? 'page' : undefined} disabled={locked} onClick={() => navigate(p.id)}>
+          <p.icon size={21}/>{p.label}
+        </button>)}</nav>
+      <div className="row utilities">
+        <button className={'status ' + (!demo && !ready ? 'offline' : '')} onClick={() => open('settings')} disabled={locked}><i/>{status}</button>
+        <button className="icon" aria-label="설정" onClick={() => open('settings')} disabled={locked}><Settings size={23}/></button>
+      </div>
+    </div></header>
+    <main className="wrap">
+      <div className="toolbar row spread">
+        <div className="row">
+          <h1>{page === 'talk' ? '현장 통역' : isJob ? '일손 접수' : '오늘의 작업노트'}</h1>
+          {page === 'talk' && <CropSelect crop={crop} disabled={locked} setCrop={value => {
+            player.stop(); warn(''); setSpeaker('farmer'); patch({ crop: value })
+          }}/>}
+          {isJob && !!turns.length && <button className="quiet" disabled={locked} onClick={() => open('reset')}><RotateCcw size={18}/>새 요청</button>}
+        </div>
+        {page !== 'notes' && <button className="autoplay" role="switch" aria-checked={autoplay}
+          disabled={locked} onClick={() => { player.stop(); patch({ autoplay: !autoplay }) }}>
+          {autoplay ? <Volume2 size={20}/> : <VolumeX size={20}/>}자동 재생<i/>
+        </button>}
+      </div>
+      {storageError && <p className="storage" role="alert">{storageError}</p>}
+      {error && <div className="toast" role="alert"><span>{error}</span><button className="icon" aria-label="알림 닫기" onClick={() => warn('')}><X size={22}/></button></div>}
+      {page === 'notes' ? <Notes notes={notes} player={player} back={returnToTalk}
+        feedback={(key, feedback) => patch({ notes: notes.map(n => n.key === key ? { ...n, feedback } : n) })}/> :
+        <>
+          <div className="workspace">
+            <Station mic={mic} speaker={speaker} busy={busy} job={isJob} complete={isJob && complete} example={demo}
+              choose={who => { player.stop(); setSpeaker(who); warn('') }}/>
+            <div className="results" ref={results}>
+              {isJob ? <Request turns={turns} player={player} locked={locked}/> :
+                <Conversation entries={entries} player={player} locked={locked} finish={finish} reset={() => open('clear')}/>}
+              <button className="back" disabled={locked} onClick={() => window.scrollTo(0, 0)}><ArrowUp size={18}/>마이크로 돌아가기</button>
+            </div>
+            {demo && <div className="examples">
+              <b><CirclePlay size={21}/>예시로 체험하기</b>
+              {isJob ? complete ? <button disabled={locked} onClick={() => open('reset')}><RotateCcw size={18}/>다시 접수하기</button> :
+                <button disabled={locked} onClick={() => requestWorkers()}><MessageCircle size={18}/>{turns.length ? '시간·숙련도 답하기' : '사과밭 3명 요청하기'}</button> :
+                <>
+                  <button disabled={locked} onClick={() => talk('farmer')}><MessageCircle size={18}/>농가 지시</button>
+                  <button disabled={locked} onClick={() => talk('worker')}><CheckCheck size={18}/>근로자 답변</button>
+                  <button disabled={locked} onClick={() => talk('farmer', true)}><ShieldAlert size={18}/>안전 확인</button>
+                </>}
+            </div>}
+          </div>
+        </>}
+    </main>
+    {pending && <Safety message={pending} discard={() => hold(null)} confirm={() => deliver(pending)}/>}
+    {popup === 'settings' && <Modal title="설정" close={() => setPopup(null)}>
+      <h3>{status}</h3>
+      {demo ? <p>마이크는 녹음을 연습할 때 사용해요. 녹음은 전송하지 않고 정해진 예시를 보여 드려요. 실제 통역은 로컬 AI 서버를 연결하면 사용할 수 있어요.</p> :
+        <>
+          <p>{base}</p>
+          {typeof server === 'object' && <div className="models">{Object.entries(server.models).map(([name, model]) => <span key={name}>{name.toUpperCase()} · {model}</span>)}</div>}
+          <button className="outline" onClick={checkServer} disabled={server === 'wait'}><RefreshCw size={18}/>연결 다시 확인</button>
+        </>}
+      <h3>이 기기의 기록</h3>
+      <p>작목별 대화, 작업노트, 일손 요청과 합성 음성이 현재 브라우저에 저장돼요. 녹음 원본은 저장하지 않아요.</p>
+      <button className="outline wide" onClick={() => open('erase')}>저장된 기록 모두 지우기</button>
+    </Modal>}
+    {popup && popup !== 'settings' && <Modal title={popup === 'clear' ? crop + ' 대화를 비울까요?' : popup === 'reset' ? '일손을 새로 요청할까요?' : '기록을 모두 지울까요?'} close={() => setPopup(null)}>
+      <p>{popup === 'clear' ? '작업노트로 만들지 않은 현재 작목의 대화가 삭제돼요.' : popup === 'reset' ? '지금까지 입력한 조건과 추천 목록이 삭제돼요.' : '현재 모드의 대화, 노트, 일손 요청과 합성 음성이 이 기기에서 삭제돼요.'}</p>
+      <div className="row actions"><button className="outline" onClick={() => setPopup(null)}>취소</button><button className="primary" onClick={clearRecords}>지우기</button></div>
+    </Modal>}
+  </>
+}
