@@ -283,12 +283,12 @@ async def test_audio_and_api_integration() -> None:
     ):
         fb_uri = await tts_service.synthesize_real_base64("Pha 500 lần.", lang="vi")
         assert fb_uri and fb_uri.startswith("data:audio/mpeg;base64,"), fb_uri
-        # 두 보이스 모두 1회씩만 시도하고 즉시 쿨다운 전환되어야 함(재시도 루프 없음)
-        assert drop_calls == 2, f"Expected immediate circuit break (2 calls), got {drop_calls}"
+        # 베트남어는 1차 보이스 1006/타임아웃 즉시 vi 전체 보이스가 쿨다운되어 Google 폴백으로 직행(1회만 시도)
+        assert drop_calls == 1, f"Expected immediate vi-wide circuit break (1 call), got {drop_calls}"
         # 다른 문장 재호출 시 쿨다운 덕분에 edge-tts를 건너뛰고 즉시 Google 폴백으로 이동
         fb_uri2 = await tts_service.synthesize_real_base64("Pha 500 lần nữa.", lang="vi")
         assert fb_uri2 and fb_uri2.startswith("data:audio/mpeg;base64,"), fb_uri2
-        assert drop_calls == 2, f"Expected cooldown skip (still 2 calls), got {drop_calls}"
+        assert drop_calls == 1, f"Expected cooldown skip (still 1 call), got {drop_calls}"
     tts_service.clear_cache()
     print("[PASS] 4. PyAV WebM/WAV 디코딩, 베트남어 TTS 정제·재시도·서킷브레이커·HTTP 폴백·LRU 캐시")
 
@@ -726,6 +726,51 @@ async def test_audio_and_api_integration() -> None:
                 )
                 assert r_slim_job.status_code == 200, r_slim_job.text
                 assert r_slim_job.json()["reply_audio_base64"] == ""
+
+            # 8-6. 위험·농작업 발화가 LLM에서 "일상"으로 오분류돼도 파이썬이 "기타"로 0ms 보정, 순수 인사는 "일상" 유지
+            async def daily_misclassify_llm(messages, temperature=0.1, **_kwargs):
+                if "근로자 베트남어 발화" in messages[1]["content"]:
+                    return {
+                        "detected_crop": "일상",
+                        "translated_text": "농약이 손에 묻었습니다.",
+                        "action_guide": [],
+                    }
+                return {
+                    "detected_crop": "일상",
+                    "normalized_ko": "테스트 발화",
+                    "translated_text": "Câu kiểm tra",
+                    "action_guide": [],
+                }
+
+            with patch.object(llm_service, "chat_json", side_effect=daily_misclassify_llm):
+                r_pest = await client.post(
+                    "/api/translate-voice",
+                    data={"speaker": "farmer", "skip_tts": "true", "text_override": "농약은 오백배로 타서 치고 15분 안에 끝내세요."},
+                )
+                assert r_pest.status_code == 200
+                assert r_pest.json()["detected_crop"] == "기타", r_pest.json()["detected_crop"]
+                assert len(r_pest.json()["terms_explained"]) >= 1
+
+                r_heat = await client.post(
+                    "/api/translate-voice",
+                    data={"speaker": "farmer", "skip_tts": "true", "text_override": "35도 폭염이라 예초기 작업은 50분 하고 10분 쉬세요."},
+                )
+                assert r_heat.status_code == 200
+                assert r_heat.json()["detected_crop"] == "기타", r_heat.json()["detected_crop"]
+
+                r_emg = await client.post(
+                    "/api/translate-voice",
+                    data={"speaker": "worker", "skip_tts": "true", "text_override": "Thuốc trừ sâu dính vào tay tôi rồi."},
+                )
+                assert r_emg.status_code == 200
+                assert r_emg.json()["detected_crop"] == "기타", r_emg.json()["detected_crop"]
+
+                r_pure_daily = await client.post(
+                    "/api/translate-voice",
+                    data={"speaker": "farmer", "skip_tts": "true", "text_override": "식사하셨어요? 오늘 날씨 좋네요."},
+                )
+                assert r_pure_daily.status_code == 200
+                assert r_pure_daily.json()["detected_crop"] == "일상", r_pure_daily.json()["detected_crop"]
 
     # 9. CUDA DLL 추론 오류 -> CPU int8 자동 폴백 확인
     if is_real_speech:

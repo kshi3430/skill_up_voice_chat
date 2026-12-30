@@ -301,8 +301,6 @@ GOLDEN_CASES: tuple[GoldenCase, ...] = (
 def _assemble_response(case: GoldenCase, llm_out: dict[str, Any], agri_hits: list[Any], inferred_crop: str | None) -> dict[str, Any]:
     raw_crop = str(llm_out.get("detected_crop") or "").strip()
     detected_crop = raw_crop if raw_crop in VALID_DETECTED_CROPS else (inferred_crop or "기타")
-    if detected_crop == "일상" and inferred_crop and knowledge_base.infer_crop_from_text(case.text):
-        detected_crop = inferred_crop
 
     if case.speaker == "worker":
         translated_text = str(llm_out.get("translated_text") or llm_out.get("normalized_ko") or case.text).strip()
@@ -310,6 +308,29 @@ def _assemble_response(case: GoldenCase, llm_out: dict[str, Any], agri_hits: lis
     else:
         normalized_ko = str(llm_out.get("normalized_ko") or case.text).strip()
         translated_text = str(llm_out.get("translated_text") or normalized_ko).strip()
+
+    target_lang = "vi" if case.speaker == "farmer" else "ko"
+    safety_alert = enforce_safety_guardrail(
+        source_text=case.text,
+        normalized_ko=normalized_ko,
+        translated_text=translated_text,
+        target_lang=target_lang,
+        llm_safety_alert=llm_out.get("safety_alert") if isinstance(llm_out.get("safety_alert"), dict) else None,
+    )
+
+    direct_crop = knowledge_base.infer_crop_from_text(case.text)
+    has_direct_agri_term = any(
+        bool(h.matched_alias) and h.item.get("category") in ("agri_term", "ambiguous_verb")
+        for h in agri_hits
+    )
+    has_work_safety_risk = safety_alert.is_risk and safety_alert.category in (
+        "pesticide",
+        "machinery",
+        "emergency",
+        "heatwave",
+    )
+    if detected_crop == "일상" and (direct_crop or has_direct_agri_term or has_work_safety_risk):
+        detected_crop = direct_crop or inferred_crop or "기타"
 
     action_raw = llm_out.get("action_guide")
     action_guide = [str(a).strip() for a in action_raw if str(a).strip()] if isinstance(action_raw, list) else []
@@ -325,15 +346,6 @@ def _assemble_response(case: GoldenCase, llm_out: dict[str, Any], agri_hits: lis
             terms_explained.append(
                 TermExplanation(term=str(h.item["term"]).strip(), meaning=str(h.item["meaning_ko"]).strip())
             )
-
-    target_lang = "vi" if case.speaker == "farmer" else "ko"
-    safety_alert = enforce_safety_guardrail(
-        source_text=case.text,
-        normalized_ko=normalized_ko,
-        translated_text=translated_text,
-        target_lang=target_lang,
-        llm_safety_alert=llm_out.get("safety_alert") if isinstance(llm_out.get("safety_alert"), dict) else None,
-    )
     return {
         "detected_crop": detected_crop,
         "normalized_ko": normalized_ko,

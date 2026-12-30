@@ -491,9 +491,6 @@ async def translate_voice(
         fallback=inferred_crop,
         has_agri_hits=any(h.item.get("category") in ("agri_term", "ambiguous_verb") for h in agri_hits),
     )
-    # 발화 자체에 명확한 작목/농작업 용어가 있으면 일상으로 오분류되지 않게 보강
-    if detected_crop == "일상" and inferred_crop and knowledge_base.infer_crop_from_text(source_text):
-        detected_crop = inferred_crop
 
     if spk == "worker":
         translated_text = str(llm_out.get("translated_text") or llm_out.get("normalized_ko") or source_text).strip()
@@ -502,6 +499,30 @@ async def translate_voice(
         normalized_ko = str(llm_out.get("normalized_ko") or source_text).strip()
         translated_text = str(llm_out.get("translated_text") or normalized_ko).strip()
     korean_summary = str(llm_out.get("korean_summary") or normalized_ko).strip()
+
+    # 규칙 기반 안전 가드레일 먼저 계산해, 위험·농작업 발화가 "일상"으로 오분류되지 않도록 0ms 보정
+    llm_alert = llm_out.get("safety_alert") if isinstance(llm_out.get("safety_alert"), dict) else None
+    safety_alert = enforce_safety_guardrail(
+        source_text=source_text,
+        normalized_ko=normalized_ko,
+        translated_text=translated_text,
+        target_lang=target_lang,
+        llm_safety_alert=llm_alert,
+    )
+
+    direct_crop = knowledge_base.infer_crop_from_text(source_text)
+    has_direct_agri_term = any(
+        bool(h.matched_alias) and h.item.get("category") in ("agri_term", "ambiguous_verb")
+        for h in agri_hits
+    )
+    has_work_safety_risk = safety_alert.is_risk and safety_alert.category in (
+        "pesticide",
+        "machinery",
+        "emergency",
+        "heatwave",
+    )
+    if detected_crop == "일상" and (direct_crop or has_direct_agri_term or has_work_safety_risk):
+        detected_crop = direct_crop or inferred_crop or "기타"
 
     raw_actions = llm_out.get("action_guide")
     action_guide = [str(a).strip() for a in raw_actions if str(a).strip()] if isinstance(raw_actions, list) else []
@@ -530,16 +551,6 @@ async def translate_voice(
             meaning = str(h.item.get("meaning_ko") or "").strip()
             if term and meaning:
                 terms_explained.append(TermExplanation(term=term, meaning=meaning))
-
-    # 규칙 기반 안전 가드레일 (한글 수사 보정 + 강제 위험 트리거 + 번역문 숫자 보존 검증)
-    llm_alert = llm_out.get("safety_alert") if isinstance(llm_out.get("safety_alert"), dict) else None
-    safety_alert = enforce_safety_guardrail(
-        source_text=source_text,
-        normalized_ko=normalized_ko,
-        translated_text=translated_text,
-        target_lang=target_lang,
-        llm_safety_alert=llm_alert,
-    )
     guardrail_ms = (time.perf_counter() - guardrail_t0) * 1000.0
 
     tts_t0 = time.perf_counter()

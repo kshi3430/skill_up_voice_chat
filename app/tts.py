@@ -100,6 +100,7 @@ class TTSService:
     _MAX_CACHE_ITEMS = 128
     _VOICE_COOLDOWN_SEC = 180.0
     _ATTEMPT_TIMEOUT_CAP_SEC = 4.5
+    _VI_ATTEMPT_TIMEOUT_CAP_SEC = 2.5
 
     def __init__(self) -> None:
         self._cache: OrderedDict[tuple[str, str], str] = OrderedDict()
@@ -157,7 +158,8 @@ class TTSService:
             logger.info("Skipping voice %s (circuit breaker cooldown active).", voice_id)
             return None
 
-        attempt_timeout = min(settings.tts_timeout_sec, self._ATTEMPT_TIMEOUT_CAP_SEC)
+        cap_sec = self._VI_ATTEMPT_TIMEOUT_CAP_SEC if lang == "vi" else self._ATTEMPT_TIMEOUT_CAP_SEC
+        attempt_timeout = min(settings.tts_timeout_sec, cap_sec)
 
         # 1) 일시 순단 대비 최대 2회 시도 (단, 1006 연결종료/타임아웃은 즉시 서킷브레이커로 우회)
         for attempt in range(2):
@@ -182,7 +184,13 @@ class TTSService:
                     exc,
                 )
                 if is_hard_drop:
-                    self._voice_cooldown_until[voice_id] = time.monotonic() + self._VOICE_COOLDOWN_SEC
+                    cooldown_until = time.monotonic() + self._VOICE_COOLDOWN_SEC
+                    if lang == "vi":
+                        # 베트남어 edge-tts 보이스는 같은 백엔드 장애를 공유하므로 전체 쿨다운 후 HTTP 폴백 직행
+                        for cand_voice in self._voice_candidates("vi"):
+                            self._voice_cooldown_until[cand_voice] = cooldown_until
+                    else:
+                        self._voice_cooldown_until[voice_id] = cooldown_until
                     return None
                 if attempt == 0:
                     await asyncio.sleep(0.35)
