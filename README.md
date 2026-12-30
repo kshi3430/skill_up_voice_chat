@@ -4,7 +4,7 @@
 
 고령 농가와 외국인 계절근로자가 화면 입력 없이 **음성대화만으로** 일손을 요청하고, **경북·의성 사투리 및 농업 전문용어를 작업 행동 단위로 통역**하며, **농약·수치 이중 확인과 작업노트 자동 기록**까지 연결하는 서비스입니다.
 
-**[오늘밭 AI 발표자료 다운로드 (PPTX)](docs/오늘밭_AI_발표자료.pptx?raw=true)**
+**[오늘밭 AI 발표자료 다운로드 (PPTX)](docs/오늘밭_AI_발표자료.pptx?raw=true)** · **[3분 발표 + 2분 시연 대본 보기](docs/오늘밭_AI_3분발표_2분시연_대본.md)**
 
 * **백엔드 (`app/`)**: FastAPI + `faster-whisper` + `Ollama gemma3:12b` + CPU 인메모리 하이브리드 RAG + 규칙 기반 안전 가드레일 (Windows / NVIDIA RTX A4000 16GB 기준)
 * **프론트엔드 (`frontend/`)**: React + TypeScript + Vite 기반 정식 현장 통역·안전 확인·작업노트·일손 접수 웹 (상세 안내는 [frontend/README.md](frontend/README.md) 참고)
