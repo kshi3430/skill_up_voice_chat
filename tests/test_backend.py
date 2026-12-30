@@ -19,6 +19,7 @@ import httpx
 import numpy as np
 
 # 빠른 로컬 검증을 위해 캐시된 base/cpu 설정을 기본값으로 사용
+os.environ.setdefault("PRELOAD_MODELS_ON_STARTUP", "false")
 os.environ.setdefault("WHISPER_MODEL", "base")
 os.environ.setdefault("WHISPER_DEVICE", "cpu")
 os.environ.setdefault("WHISPER_COMPUTE_TYPE", "int8")
@@ -223,8 +224,11 @@ async def test_audio_and_api_integration() -> None:
         assert fallback_uri.startswith("data:audio/wav;base64,"), fallback_uri[:40]
     print("[PASS] 4. PyAV WebM/WAV 디코딩 및 edge-tts 오프라인 무음 WAV 폴백")
 
-    # LLM 모킹 (Ollama 미가동 샌드박스에서도 전체 API 스키마·흐름 검증)
+    # LLM 모킹 및 기본 설정 검증 (Ollama 미가동 샌드박스에서도 전체 API 스키마·흐름 검증)
     assert settings.ollama_model == "gemma3:12b", settings.ollama_model
+    assert settings.ollama_timeout_sec == 120.0, settings.ollama_timeout_sec
+    assert settings.ollama_num_ctx == 4096, settings.ollama_num_ctx
+    assert settings.cors_origins == ("*",), settings.cors_origins
 
     async def fake_health():
         return {"reachable": True, "model": settings.ollama_model, "model_available": True, "status": "ready"}

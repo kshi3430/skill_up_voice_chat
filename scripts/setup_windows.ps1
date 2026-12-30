@@ -1,4 +1,8 @@
-﻿$ErrorActionPreference = "Stop"
+﻿param(
+    [switch]$ForceEnv
+)
+
+$ErrorActionPreference = "Stop"
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $ProjectRoot
 
@@ -49,10 +53,25 @@ Write-Host "=== 2. 의존성 설치 ===" -ForegroundColor Cyan
 & .\.venv\Scripts\python.exe -m pip install --upgrade pip
 & .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 
-Write-Host "=== 3. 환경 설정 파일(.env) 준비 ===" -ForegroundColor Cyan
+Write-Host "=== 3. 환경 설정 파일(.env) 준비 및 레거시 자동 마이그레이션 ===" -ForegroundColor Cyan
 if (-not (Test-Path ".env")) {
     Copy-Item ".env.example" ".env"
-    Write-Host ".env 파일을 생성했습니다." -ForegroundColor Green
+    Write-Host ".env 파일을 새로 생성했습니다 (기본 모델: gemma3:12b)." -ForegroundColor Green
+} elseif ($ForceEnv) {
+    Copy-Item ".env" ".env.legacy.bak" -Force
+    Copy-Item ".env.example" ".env" -Force
+    Write-Host "기존 .env를 .env.legacy.bak으로 백업하고 .env.example로 갱신했습니다." -ForegroundColor Yellow
+} else {
+    $envText = Get-Content ".env" -Raw
+    $isLegacy = ($envText -match "TTS_DEFAULT_VOICE=") -or ($envText -match "MAX_AGENT_STEPS=") -or ($envText -match "OLLAMA_MODEL=qwen2\.5:7b")
+    $missingKeys = (-not ($envText -match "TTS_VOICE_VI=")) -or (-not ($envText -match "OLLAMA_KEEP_ALIVE="))
+    if ($isLegacy -or $missingKeys) {
+        Copy-Item ".env" ".env.legacy.bak" -Force
+        Copy-Item ".env.example" ".env" -Force
+        Write-Host "이전 버전(레거시/누락 키) .env가 감지되어 .env.legacy.bak으로 백업 후 오늘밭 AI 기본값(gemma3:12b)으로 갱신했습니다." -ForegroundColor Yellow
+    } else {
+        Write-Host "기존 .env가 최신 규격과 일치하므로 유지합니다. (강제 초기화: -ForceEnv)" -ForegroundColor Green
+    }
 }
 
 $OllamaModel = "gemma3:12b"

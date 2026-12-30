@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import threading
@@ -72,8 +73,27 @@ def _preload_stt_background() -> None:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    threading.Thread(target=_preload_stt_background, daemon=True).start()
-    yield
+    logger.info(
+        "오늘밭 AI 서버 설정 — HOST=%s PORT=%s STT=%s LLM=%s (ctx=%d, keep_alive=%s) TTS=%s/%s PRELOAD=%s",
+        settings.host,
+        settings.port,
+        settings.whisper_model,
+        settings.ollama_model,
+        settings.ollama_num_ctx,
+        settings.ollama_keep_alive,
+        settings.tts_voice_ko,
+        settings.tts_voice_vi,
+        settings.preload_models_on_startup,
+    )
+    warmup_task: asyncio.Task[bool] | None = None
+    if settings.preload_models_on_startup:
+        threading.Thread(target=_preload_stt_background, daemon=True).start()
+        warmup_task = asyncio.create_task(llm_service.warmup_model())
+    try:
+        yield
+    finally:
+        if warmup_task is not None and not warmup_task.done():
+            warmup_task.cancel()
 
 
 app = FastAPI(
@@ -83,11 +103,12 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# 팀원(권태욱) 로컬/외부 프론트엔드 연동을 위해 전체 Origin CORS 허용
+# 팀원(권태욱) 로컬/외부 프론트엔드 연동을 위해 CORS_ORIGINS 설정값 적용 (기본: "*")
+_cors_origins = list(settings.cors_origins)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=False,
+    allow_origins=_cors_origins,
+    allow_credentials=False if "*" in _cors_origins else True,
     allow_methods=["*"],
     allow_headers=["*"],
 )

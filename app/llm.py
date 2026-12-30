@@ -97,6 +97,26 @@ class LLMService:
                 "error": type(exc).__name__,
             }
 
+    async def warmup_model(self) -> bool:
+        """0토큰 요청으로 설정된 Ollama 모델을 GPU VRAM에 미리 상주시킨다 (실패 시 서버 기동 중단 없음)."""
+        url = f"{settings.ollama_base_url}/api/generate"
+        payload: dict[str, Any] = {
+            "model": settings.ollama_model,
+            "prompt": "",
+            "stream": False,
+            "keep_alive": settings.ollama_keep_alive,
+            "options": {"num_ctx": settings.ollama_num_ctx},
+        }
+        try:
+            async with httpx.AsyncClient(timeout=30.0, trust_env=False) as client:
+                resp = await client.post(url, json=payload)
+                resp.raise_for_status()
+            logger.info("Ollama model '%s' warmed up (keep_alive=%s).", settings.ollama_model, settings.ollama_keep_alive)
+            return True
+        except Exception as exc:
+            logger.warning("Ollama warmup skipped for '%s': %s", settings.ollama_model, exc)
+            return False
+
     async def chat_json(
         self,
         messages: list[dict[str, str]],
@@ -111,6 +131,8 @@ class LLMService:
             "keep_alive": settings.ollama_keep_alive,
             "options": {
                 "temperature": temperature,
+                "num_ctx": settings.ollama_num_ctx,
+                "num_predict": settings.ollama_num_predict,
             },
         }
         url = f"{settings.ollama_base_url}/api/chat"

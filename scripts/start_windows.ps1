@@ -14,6 +14,8 @@ if (-not (Test-Path ".\.venv\Scripts\python.exe")) {
 
 $BindHost = "0.0.0.0"
 $Port = 8000
+$WhisperModel = "large-v3-turbo"
+$OllamaModel = "gemma3:12b"
 if (Test-Path ".env") {
     $hostLine = Get-Content ".env" | Where-Object { $_ -match "^HOST=" } | Select-Object -First 1
     if ($hostLine) {
@@ -24,6 +26,16 @@ if (Test-Path ".env") {
     if ($portLine) {
         $parsedPort = $portLine.Split("=", 2)[1].Trim()
         if ($parsedPort -match "^\d+$") { $Port = [int]$parsedPort }
+    }
+    $whisperLine = Get-Content ".env" | Where-Object { $_ -match "^WHISPER_MODEL=" } | Select-Object -First 1
+    if ($whisperLine) {
+        $parsedWhisper = $whisperLine.Split("=", 2)[1].Trim()
+        if ($parsedWhisper) { $WhisperModel = $parsedWhisper }
+    }
+    $ollamaLine = Get-Content ".env" | Where-Object { $_ -match "^OLLAMA_MODEL=" } | Select-Object -First 1
+    if ($ollamaLine) {
+        $parsedOllama = $ollamaLine.Split("=", 2)[1].Trim()
+        if ($parsedOllama) { $OllamaModel = $parsedOllama }
     }
 }
 
@@ -76,5 +88,6 @@ if ($Tunnel -eq "cloudflared") {
 }
 
 Write-Host "`n오늘밭 AI 백엔드 서버 시작: http://${BindHost}:${Port}" -ForegroundColor Green
+Write-Host "활성 모델: STT=$WhisperModel | LLM=$OllamaModel | TTS=edge-tts" -ForegroundColor Cyan
 Write-Host "모바일 테스트 UI: http://127.0.0.1:${Port}/" -ForegroundColor Green
 & .\.venv\Scripts\python.exe -m uvicorn app.main:app --host $BindHost --port $Port

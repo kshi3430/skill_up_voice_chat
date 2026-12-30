@@ -1,50 +1,104 @@
-# 오늘밭 AI 백엔드 (온프레미스 로컬 AI 음성대화 서버)
+# 오늘밭 AI 백엔드 (`skill_up_voice_chat`)
 
-의성군 농촌 현장을 위한 **한국어(경북·의성 사투리 포함) ↔ 베트남어(`vi`)** 양방향 음성대화 AI 모델 서빙 백엔드입니다.  
-단일 GPU(**Windows / NVIDIA RTX A4000 VRAM 16GB**) 환경에서 안정적으로 동작하며, 외부 벡터DB나 클라우드 LLM API 없이 **CPU 인메모리 RAG + 규칙 기반 안전 가드레일**을 결합했습니다.
+> 말로 통하고, 사고를 막고, 기록으로 남는 **의성군 특화 온프레미스 로컬 AI 음성대화 백엔드**
 
-## 핵심 AI 구성
+고령 농가와 외국인 계절근로자가 화면 입력 없이 **음성대화만으로** 일손을 요청하고, **경북·의성 사투리 및 농업 전문용어를 작업 행동 단위로 통역**하며, **농약·수치 이중 확인과 작업노트 자동 기록**까지 연결하는 FastAPI 기반 AI 모델 서빙 서버입니다.
 
-| 구성 요소 | 사용 기술 | VRAM 사용 | 비고 |
+단일 GPU(**Windows / NVIDIA RTX A4000 VRAM 16GB**) 환경에서 외부 벡터DB나 클라우드 LLM API 없이 **로컬 STT(`faster-whisper`) + 로컬 LLM(`Ollama gemma3:12b`) + CPU 인메모리 하이브리드 RAG + 규칙 기반 안전 가드레일**로 동작합니다.
+
+---
+
+## 기존 번역기·범용 AI 대비 4대 차별점
+
+1. **단어 직역 → ‘작업 행동 지시’로 번역**: 의성 4대 작목(사과·마늘·자두·복숭아) 맥락과 경북 사투리를 반영해 `적과`, `중심과`, `눈 따기`, `골 타다`, `단디`, `냉기소` 등을 **무엇을·어떻게·도구·완료 기준**으로 풀어 설명합니다.
+2. **휘발성 대화 → 작업노트 자동 기록**: 대화 종료 시 한국어·베트남어 병기 작업노트(`작업 순서`, `준비 도구`, `주의사항`, `완료 기준`)와 베트남어 요약 음성을 자동 생성합니다.
+3. **고위험 지시 ‘규칙 기반 안전 가드레일’**: 농약·희석 배율·농기계·폭염 키워드 및 한글 배율 수사(`오백배` → `500배`) 감지 시 LLM 응답과 무관하게 경고를 강제하고, 원문의 핵심 숫자가 번역문에서 누락·변조되면 자동으로 재확인 경고를 추가합니다.
+4. **온프레미스 보안·저비용**: 농가·근로자 음성과 도메인 검색, LLM 추론이 모두 로컬 PC 내부에서 처리됩니다.
+
+---
+
+## 시스템 아키텍처 & VRAM 예산 (RTX A4000 16GB)
+
+```mermaid
+flowchart LR
+    U["모바일 웹 / 프론트엔드\n(Push-to-Talk, text_override)"] --> API["FastAPI Server\n(:8000, CORS *)"]
+    API --> STT["PyAV 16kHz 디코딩 +\nfaster-whisper (large-v3-turbo)"]
+    STT --> RAG["CPU 인메모리 하이브리드 RAG\n(Aliases + 음절 2·3-gram BM25)"]
+    RAG --> LLM["Ollama (gemma3:12b Q4)\nkeep_alive=-1, format='json'"]
+    LLM --> GR["규칙 기반 안전 가드레일\n(수사 보정 · 강제 경고 · 숫자 검증)"]
+    GR --> TTS["edge-tts (ko/vi)\n오프라인 시 무음 WAV 폴백"]
+    TTS --> OUT["JSON + audio_base64 응답\n(통역 / 작업노트 / 추천 인력)"]
+```
+
+| 구성 요소 | 모델 / 기술 | 예상 VRAM | 핵심 최적화 |
 | :--- | :--- | :--- | :--- |
-| **STT** | `faster-whisper` (`large-v3-turbo`) | 약 1.5~2.0 GB | Windows CUDA DLL 자동 등록, `PyAV` 디코딩, 실패 시 CPU `int8` 폴백, `ko`/`vi` 고정 + 작목별 `initial_prompt` 주입 |
-| **LLM** | `Ollama` (`gemma3:12b` Q4) | 약 8.0~9.0 GB | `keep_alive: -1` 상시 로드, `format: "json"` 강제 출력, 2단계(`normalized_ko` → 번역·행동지시) 생성 |
-| **TTS** | `edge-tts` (`ko-KR-SunHiNeural` / `vi-VN-HoaiMyNeural`) | 0 GB | `data:audio/mpeg;base64,...` 반환, 오프라인 시 무음 WAV `base64` 자동 폴백 |
-| **RAG & 가드레일** | 순수 Python CPU 인메모리 | 0 GB (RAM) | `aliases` + 음절 2·3-gram BM25, 농촌진흥청·농업인안전365 안전 매뉴얼, 한글 수사 보정 및 번역문 숫자 보존 검증 |
+| **STT** | `faster-whisper` (`large-v3-turbo`) | 약 1.5 ~ 2.0 GB | Windows CUDA DLL 자동 등록, `PyAV` 버전 독립 디코딩, 오류 시 CPU `int8` 자동 폴백, `ko`/`vi` 고정 + 작목별 `initial_prompt` 동적 주입 |
+| **LLM** | `Ollama` (`gemma3:12b` Q4) | 약 8.0 ~ 9.0 GB | `keep_alive=-1` 상시 로드, 서버 기동 시 0토큰 웜업, `num_ctx=4096`, `format="json"` 강제 출력, 2단계(`normalized_ko` → 번역·행동지시) 생성 |
+| **TTS** | `edge-tts` (`ko-KR-SunHiNeural` / `vi-VN-HoaiMyNeural`) | 0 GB | `data:audio/mpeg;base64,...` 반환, 네트워크 단절·타임아웃 시 짧은 무음 `data:audio/wav;base64,...` 자동 폴백 |
+| **RAG & 가드레일** | 순수 Python CPU 인메모리 | 0 GB (RAM) | 외부 벡터DB 없음, `data/*.json` 기동 시 1회 로드 |
+
+> 총 VRAM 점유 약 **9.5 ~ 11.0 GB**로 RTX A4000(16GB) 내 **5GB 이상 여유**를 확보해 OOM을 방지합니다.
+
+---
+
+## 핵심 AI 엔지니어링 상세
+
+### 1. 경북 사투리 & 의성 농작업 용어 3단 처리
+* **1단 (STT 힌트)**: `speaker="farmer"`(`language="ko"`) / `speaker="worker"`(`language="vi"`)를 고정하고, 선택 작목 용어와 경북 사투리를 `initial_prompt`로 동적 주입합니다.
+* **2단 (하이브리드 검색 `data/gyeongbuk_dialect_agri.json`)**: 발음 오타·활용형(`적가`, `중심가`, `마늘쫑`, `속아내라`, `냉기소` 등) `aliases` 직접 매칭 부스트 + 음절 2·3-gram Okapi BM25 + 작목 가중치를 CPU 인메모리로 수행합니다.
+  * 의성 4대 작목 전문용어: `적과`, `중심과`, `순치기`, `도장지`, `적엽`, `반사필름`, `봉지씌우기`, `마늘종 뽑기`, `북주기`, `멀칭`, `꼭지치기`, `콘티상자`, `선과`, `압상`, `과분` 등
+  * 오역 위험 농사 다의어: `눈 따기`(꽃눈 제거), `골 타다`(밭고랑 파기), `타서 치다`(희석 살포), `매다`(잡초 김매기)
+  * 경북 빈출 사투리: `단디`, `퍼뜩`, `냉기소`, `솎아내라`, `마카`, `쪼매`, `디비소`, `가마이`, `치우소`, `마이`, `고마`
+* **3단 (2단계 LLM 생성)**: 사투리를 바로 번역하지 않고 JSON 내 `normalized_ko`(표준 한국어 작업 지시문)를 먼저 복원한 뒤 이를 기반으로 `translated_text`, `action_guide`, `terms_explained`를 생성합니다.
+
+### 2. 공공 안전 매뉴얼 경량 RAG (`data/safety_manuals.json`)
+* 농촌진흥청·농업인안전365 기준 농약 희석/보호구 착용, 피부·눈 접촉 및 흡입 응급처치, 폭염(물·그늘·휴식)·온열질환, 예초기·사다리·경운기 안전 수칙 청크 9종을 음절 BM25로 검색해 출처(`source`)와 함께 반영합니다.
+
+### 3. 규칙 기반 안전 가드레일 (`app/guardrail.py`)
+* **한글 배율·수사 정규화**: `오백배` → `500배`, `천배` → `1000배`, `십오분` → `15분` 등 변환
+* **입력 강제 트리거**: 위험 키워드(한국어·베트남어 양방향) 및 수치+단위 정규식 감지 시 LLM 오판 여부와 무관하게 `is_risk=true`, `require_confirm=true` 확정
+* **출력 숫자 보존 검증**: 원문의 핵심 숫자가 번역문(`translated_text`)에서 누락·변조되면 자동으로 재확인 경고 문구를 추가
+
+---
 
 ## 폴더 구조
 
 ```text
-skill_up_음성대화/
+skill_up_voice_chat/
 ├── app/
-│   ├── config.py        # .env 환경변수 관리
-│   ├── schemas.py       # 확정 API 4종 Pydantic 스키마
+│   ├── __init__.py
+│   ├── config.py        # .env 환경변수 관리 (CORS, 프리로드, LLM ctx/timeout 포함)
+│   ├── schemas.py       # 확정 API 4종 Pydantic 스키마 및 공통 에러 스키마
 │   ├── rag.py           # aliases + 음절 2·3-gram BM25 하이브리드 검색기 & STT 힌트 빌더
 │   ├── guardrail.py     # 한글 수사 보정, 위험 키워드 강제 트리거, 숫자 누락 검증기
 │   ├── prompts.py       # 2단계 통역(normalized_ko 선 복원)·작업노트·멀티턴 접수 프롬프트
-│   ├── stt.py           # Windows CUDA DLL 등록 + PyAV 디코더 + faster-whisper
-│   ├── llm.py           # Ollama /api/chat JSON 클라이언트
-│   ├── tts.py           # edge-tts + 오프라인 무음 WAV 폴백
-│   ├── matcher.py       # 가상 인력풀 적합도 점수 추천기 (상위 3명)
-│   └── main.py          # FastAPI 서버, CORS(*), 확정 API 4종 & 테스트 UI 서빙
+│   ├── stt.py           # Windows CUDA DLL 등록 + PyAV 디코딩 + faster-whisper
+│   ├── llm.py           # Ollama /api/chat JSON 클라이언트 & 0토큰 VRAM 웜업
+│   ├── tts.py           # edge-tts(ko/vi) + 오프라인 무음 WAV 자동 폴백
+│   ├── matcher.py       # data/mock_workers.json 기반 적합도 점수 추천기 (상위 3명)
+│   └── main.py          # FastAPI 서버, CORS, 공통 에러 핸들러, API 4종 & 테스트 UI
 ├── data/
-│   ├── gyeongbuk_dialect_agri.json  # 의성 4대 작목 용어·다의어·경북 사투리 사전
-│   ├── safety_manuals.json          # 농촌진흥청·농업인안전365 안전 매뉴얼 청크
-│   └── mock_workers.json            # 가상 계절근로자 인력풀 (시연용)
-├── static/              # 백엔드 단독 테스트 & 비상 시연용 모바일 반응형 웹 UI (/)
+│   ├── gyeongbuk_dialect_agri.json  # 의성 4대 작목 용어·다의어·경북 사투리 사전 (Git 포함)
+│   ├── safety_manuals.json          # 농촌진흥청·농업인안전365 안전 매뉴얼 청크 (Git 포함)
+│   └── mock_workers.json            # 가상 계절근로자 인력풀 (시연용, Git 포함)
+├── static/              # 백엔드 단독 테스트 & 비상 시연용 모바일 반응형 웹 콘솔 (/)
 ├── scripts/
-│   ├── setup_windows.ps1
-│   └── start_windows.ps1
+│   ├── setup_windows.ps1            # Python 탐색, .venv, pip, .env 자동 마이그레이션, ollama pull
+│   └── start_windows.ps1            # 포트 정리, 활성 모델/로컬 IP 표시, 터널, uvicorn 기동
 ├── tests/
-│   └── test_backend.py  # RAG·가드레일·폴백·API 4종 통합 테스트
+│   └── test_backend.py              # RAG·가드레일·폴백·설정·API 4종 통합 테스트
 ├── .env.example
 ├── .gitignore
-└── requirements.txt
+├── pyproject.toml                   # 프로젝트 메타데이터 & pytest 설정
+├── requirements.txt
+└── README.md
 ```
 
-## Windows PC(RTX A4000 16GB) 실행 가이드
+---
 
-### 1. 저장소 클론 및 자동 세팅
+## 설치 및 실행 가이드
+
+### A. Windows PC (RTX A4000 16GB) — 신규 클론
 ```powershell
 git clone https://github.com/kshi3430/skill_up_voice_chat.git
 cd skill_up_voice_chat
@@ -52,22 +106,36 @@ cd skill_up_voice_chat
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 .\scripts\setup_windows.ps1
 ```
-`setup_windows.ps1`은 지원되는 Python(`3.12 → 3.11 → 3.10 → 3.13`)을 탐색해 `.venv`를 생성하고, `requirements.txt`(Windows용 `nvidia-cublas-cu12`, `nvidia-cudnn-cu12` 포함), `.env`, Ollama 기본 모델(`gemma3:12b`)을 자동 준비합니다.
+`setup_windows.ps1`이 Python(`3.12 → 3.11 → 3.10 → 3.13`) 탐색, `.venv` 생성, Windows용 CUDA/cuDNN 패키지(`nvidia-cublas-cu12`, `nvidia-cudnn-cu12`) 설치, `.env` 생성, `ollama pull gemma3:12b`까지 자동으로 수행합니다.
 
-### 2. 서버 실행
+### B. 기존 `skill_up_voice_chat` 클론 PC 업데이트
 ```powershell
-# 같은 네트워크(Wi-Fi/LAN) 팀원 프론트엔드 연동용 (기본)
+cd skill_up_voice_chat
+git fetch origin
+git reset --hard origin/main
+
+# 레거시 .env가 남아 있으면 .env.legacy.bak으로 자동 백업 후 gemma3:12b 기본값으로 갱신
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+.\scripts\setup_windows.ps1
+```
+> `.env`를 무조건 새 기본값으로 초기화하려면 `.\scripts\setup_windows.ps1 -ForceEnv`를 사용하세요.
+
+### C. 서버 실행
+```powershell
+# 1) 같은 네트워크(Wi-Fi/LAN) 팀원 프론트엔드 연동용 (기본)
 .\scripts\start_windows.ps1
 
-# 외부 HTTPS 시연 링크가 필요한 경우 (Cloudflare Tunnel)
+# 2) 외부 HTTPS 시연 링크가 필요한 경우 (Cloudflare Tunnel)
 .\scripts\start_windows.ps1 -Tunnel cloudflared
 
-# 학교/기관망에서 trycloudflare.com 차단 시 (Pinggy SSH 터널)
+# 3) 학교/기관망에서 trycloudflare.com TLS 차단 시 (Pinggy SSH 터널)
 .\scripts\start_windows.ps1 -Tunnel pinggy
 ```
-기동 시 콘솔에 출력되는 팀원 연동용 IP(`http://<로컬_IP>:8000`)를 프론트엔드 `.env`의 `VITE_API_BASE_URL`에 설정합니다.
+* **방화벽**: 최초 실행 시 Windows 보안 경고 창이 뜨면 **액세스 허용**을 선택하세요.
+* **팀원(프론트엔드) 연동**: 콘솔에 출력된 `http://<로컬_IP>:8000` 주소를 프론트엔드 `.env`의 `VITE_API_BASE_URL`에 설정하세요.
+* **휴대폰 마이크 테스트**: `http://192.168.x.x`에서는 브라우저 정책상 마이크가 차단되므로 `-Tunnel cloudflared` 또는 `-Tunnel pinggy`로 출력된 **`https://...` 주소**를 사용하세요.
 
-### 3. 수동 실행 (macOS / Linux 포함)
+### D. 수동 실행 (macOS / Linux 포함)
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
@@ -77,27 +145,101 @@ ollama pull gemma3:12b
 uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
-## 확정 API 엔드포인트 (4종)
+---
 
-모든 응답은 CORS(`*`)를 허용하며, 에러 시 항상 `{"error_code": "...", "message": "..."}` JSON으로 응답합니다.
+## 환경변수 (`.env`) 설정 레퍼런스
 
-| 메서드 | 경로 | 설명 |
+| 키 | 기본값 | 설명 |
 | :--- | :--- | :--- |
-| `GET` | `/api/health` | STT / LLM / TTS 상태 확인 (`{"status":"ok","models":{...}}`) |
-| `POST` | `/api/translate-voice` | `multipart/form-data`: `audio` 또는 `text_override`, `speaker`(`farmer`\|`worker`), `crop`, `context` → `normalized_ko` 포함 통역·행동지시·안전 경고·음성 반환 |
-| `POST` | `/api/work-note` | `application/json`: `crop`, `messages` → 한·베 병기 작업노트 + 베트남어 요약 음성 |
-| `POST` | `/api/job-request` | `multipart/form-data`: `audio` 또는 `text_override`, `current_slots` → 멀티턴 슬롯 필링, 완료 시 `recommended_workers` 상위 3명 |
-| `GET` | `/` | 백엔드 단독 테스트 & 비상 시연용 모바일 반응형 웹 콘솔 |
+| `HOST` | `0.0.0.0` | 바인딩 호스트 (`0.0.0.0` = 같은 네트워크 접속 허용) |
+| `PORT` | `8000` | 서버 포트 |
+| `CORS_ORIGINS` | `*` | 쉼표 구분 허용 Origin (`*`는 전체 허용) |
+| `PRELOAD_MODELS_ON_STARTUP` | `true` | 기동 시 STT 백그라운드 로드 및 Ollama 0토큰 VRAM 웜업 여부 |
+| `WHISPER_MODEL` | `large-v3-turbo` | `faster-whisper` 모델명 (`medium`, `small`, `base` 가능) |
+| `WHISPER_DEVICE` | `auto` | `auto` \| `cuda` \| `cpu` |
+| `WHISPER_COMPUTE_TYPE` | `auto` | `auto` \| `float16` \| `int8` \| `int8_float16` |
+| `MAX_AUDIO_MB` | `20` | 업로드 오디오 최대 용량 (MB) |
+| `OLLAMA_BASE_URL` | `http://127.0.0.1:11434` | Ollama API 주소 |
+| `OLLAMA_MODEL` | `gemma3:12b` | 로컬 LLM 모델명 |
+| `OLLAMA_KEEP_ALIVE` | `-1` | VRAM 상시 로드 (`-1` = 언로드 방지) |
+| `OLLAMA_TIMEOUT_SEC` | `120` | Ollama 응답 타임아웃 (초) |
+| `OLLAMA_NUM_CTX` | `4096` | 컨텍스트 길이 한도 (16GB VRAM KV 캐시 보호) |
+| `OLLAMA_NUM_PREDICT` | `1024` | 단일 JSON 응답 최대 생성 토큰 수 |
+| `TTS_VOICE_KO` | `ko-KR-SunHiNeural` | 한국어 `edge-tts` 보이스 |
+| `TTS_VOICE_VI` | `vi-VN-HoaiMyNeural` | 베트남어 `edge-tts` 보이스 |
+| `TTS_TIMEOUT_SEC` | `15` | TTS 합성 타임아웃 (초, 초과 시 무음 WAV 폴백) |
 
-## 검증 및 테스트 실행
+---
 
-```bash
-python3 -m py_compile app/*.py tests/*.py
-node --check static/app.js
-./.venv/bin/python tests/test_backend.py
+## 확정 API 4종 명세 (프론트엔드 연동용)
+
+* **공통 규격**: CORS `*` 허용, 모든 오디오 출력은 `data:audio/mpeg;base64,...` (폴백 시 `data:audio/wav;base64,...`) 문자열 반환.
+* **공통 에러 응답**:
+  ```json
+  { "error_code": "STT_EMPTY_AUDIO", "message": "음성이 인식되지 않았습니다. 버튼을 누른 상태로 다시 말씀해 주세요." }
+  ```
+  * 코드 종류: `STT_EMPTY_AUDIO`(400), `INVALID_REQUEST`(400/422), `LLM_TIMEOUT`(504), `INTERNAL_ERROR`(500/503)
+
+### 1. `GET /api/health`
+서버 기동 상태 및 STT / LLM / TTS 준비 상태를 반환합니다.
+```json
+{ "status": "ok", "models": { "stt": "ready", "llm": "ready", "tts": "ready" } }
 ```
 
-### 참고
-- `.env`는 Git에 커밋되지 않습니다. 설정 변경이 필요하면 `.env.example`을 복사해 사용하세요.
-- `data/*.json`은 RAG·안전 가드레일·가상 인력 추천을 위한 필수 정적 데이터이므로 Git 저장소에 함께 포함됩니다.
-- 본 시연 환경에서는 실제 개인정보 대신 가상 인력풀(`data/mock_workers.json`)과 공공 안전자료만 사용합니다.
+### 2. `POST /api/translate-voice` (`multipart/form-data`)
+* **입력 필드**: `audio`(녹음 파일, 선택), `text_override`(비상 시연/디버깅 텍스트, 선택), `speaker`(`farmer` | `worker`), `crop`(`사과` | `마늘` | `자두` | `복숭아` | `기타`), `context`(직전 대화 맥락 문자열, 선택)
+* **응답 JSON** (`normalized_ko` 포함 고정 키 보장):
+```json
+{
+  "message_id": "msg_a1b2c3d4",
+  "speaker": "farmer",
+  "source_lang": "ko",
+  "target_lang": "vi",
+  "source_text": "이 줄은 적과할 때 중심과 하나만 냉기소 단디 따주세요. 농약은 오백배로 타서 치고요.",
+  "normalized_ko": "이 줄은 열매솎기할 때 중심과 1개만 남기고 나머지 열매는 꼼꼼히 따세요. 농약은 500배로 희석해 살포하세요.",
+  "translated_text": "Ở hàng này khi tỉa quả, chỉ giữ lại 1 quả lớn nhất ở giữa. Thuốc trừ sâu pha loãng 500 lần rồi phun.",
+  "korean_summary": "중심과 1개 유지 적과 및 농약 500배 희석 살포",
+  "action_guide": ["중심과 1개만 남기기", "농약 500배 희석 후 보호구 착용 살포"],
+  "terms_explained": [{ "term": "적과", "meaning": "열매솎기 작업" }],
+  "safety_alert": {
+    "is_risk": true,
+    "category": "pesticide",
+    "detected_values": ["농약", "500배"],
+    "warning_ko": "[농약 희석 및 보호구 착용 수칙] ... (출처: 농촌진흥청 농업인안전365 농약 안전사용 매뉴얼)",
+    "warning_target": "[농약 희석 및 보호구 착용 수칙] ... (Nguồn: 농촌진흥청 농업인안전365 농약 안전사용 매뉴얼)",
+    "require_confirm": true
+  },
+  "audio_base64": "data:audio/mpeg;base64,..."
+}
+```
+
+### 3. `POST /api/work-note` (`application/json`)
+* **입력 JSON**: `{ "crop": "사과", "messages": [{ "speaker": "farmer", "source_text": "...", "translated_text": "..." }] }`
+* **응답 JSON**: `note_id`, `crop`, `title_ko`, `title_vi`, `tasks[{step, text_ko, text_vi}]`, `tools_ko`, `tools_vi`, `cautions_ko`, `cautions_vi`, `done_criteria_ko`, `done_criteria_vi`, `tts_summary_base64`
+
+### 4. `POST /api/job-request` (`multipart/form-data`)
+* **입력 필드**: `audio`(선택) 또는 `text_override`(선택), `current_slots`(JSON 문자열)
+* **필수 슬롯 6개**: `date`, `location`, `crop`, `headcount`, `work_time`, `experience_level`
+* **응답 JSON**: `transcript`, `updated_slots`, `missing_fields`, `is_completed`, `reply_text`, `reply_audio_base64`, `recommended_workers`(완료 시 적합도 상위 3명)
+
+---
+
+## 테스트 및 검증
+
+```bash
+# 문법 및 정적 검사
+python3 -m py_compile app/*.py tests/*.py
+node --check static/app.js
+
+# 테스트 실행 (셋 중 편한 방법 사용)
+pytest -v
+python3 -m unittest discover -s tests -v
+python3 tests/test_backend.py
+```
+
+---
+
+## 참고 및 데이터 보안
+* `.env`, `.venv/`, `_legacy_voice_chat/`, 임시 오디오 파일(`*.wav`, `*.webm`, `*.mp3` 등)은 `.gitignore`로 Git 추적에서 제외됩니다.
+* `data/*.json`은 RAG·안전 가드레일·가상 인력 추천을 위한 필수 정적 리소스이므로 저장소에 포함됩니다.
+* 시연 환경에서는 실제 개인정보 대신 가상 인력풀(`data/mock_workers.json`)과 공공 안전자료만 사용합니다.
