@@ -477,7 +477,7 @@ async def translate_voice(
             messages=messages,
             temperature=0.1,
             num_ctx=2048,
-            num_predict=320,
+            num_predict=450,
         )
     except LLMTimeoutError as exc:
         raise APIError(status_code=504, error_code="LLM_TIMEOUT", message=str(exc)) from exc

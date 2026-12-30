@@ -6,7 +6,10 @@ from collections import OrderedDict
 import io
 import logging
 import re
+import time
 import wave
+
+import httpx
 
 from app.config import settings
 
@@ -72,19 +75,42 @@ def make_silent_wav_base64(duration_sec: float = 0.25, sample_rate: int = 16000)
     return f"data:audio/wav;base64,{b64}"
 
 
+def _chunk_text_for_http_tts(text: str, max_len: int = 180) -> list[str]:
+    """Google HTTP TTS URL 길이 제한에 맞춰 문장·쉼표·공백 경계로 180자 이하 청크를 분할한다."""
+    remaining = text.strip()
+    chunks: list[str] = []
+    while remaining:
+        if len(remaining) <= max_len:
+            chunks.append(remaining)
+            break
+        window = remaining[:max_len]
+        split_at = max(window.rfind(". "), window.rfind("! "), window.rfind("? "), window.rfind(", "), window.rfind(" "))
+        if split_at < max_len // 3:
+            split_at = max_len
+        part = remaining[:split_at].strip(" ,")
+        if part:
+            chunks.append(part)
+        remaining = remaining[split_at:].strip(" ,")
+    return chunks
+
+
 class TTSService:
-    """edge-tts 기반 한·베트남어 뉴럴 음성 합성 서비스 (VRAM 0GB, LRU 캐시·중복 병합·재시도·무음 폴백)."""
+    """edge-tts 기반 한·베트남어 뉴럴 음성 합성 서비스 (VRAM 0GB, 서킷브레이커·HTTP MP3 폴백·LRU 캐시)."""
 
     _MAX_CACHE_ITEMS = 128
+    _VOICE_COOLDOWN_SEC = 180.0
+    _ATTEMPT_TIMEOUT_CAP_SEC = 4.5
 
     def __init__(self) -> None:
         self._cache: OrderedDict[tuple[str, str], str] = OrderedDict()
         self._inflight: dict[tuple[str, str], asyncio.Future[str | None]] = {}
+        self._voice_cooldown_until: dict[str, float] = {}
 
     def clear_cache(self) -> None:
-        """인메모리 MP3 LRU 캐시 및 진행 중 맵을 초기화한다 (테스트 격리·운영 관리용)."""
+        """인메모리 MP3 LRU 캐시, 진행 중 맵, 보이스 쿨다운을 초기화한다 (테스트 격리·운영 관리용)."""
         self._cache.clear()
         self._inflight.clear()
+        self._voice_cooldown_until.clear()
 
     def cache_size(self) -> int:
         return len(self._cache)
@@ -126,21 +152,38 @@ class TTSService:
         return bytes(buf)
 
     async def _try_synthesize_with_voice(self, spoken: str, voice_id: str, lang: str) -> bytes | None:
-        # 1) 일시 순단 대비 최대 2회 시도 (0.35초 백오프)
+        now = time.monotonic()
+        if self._voice_cooldown_until.get(voice_id, 0.0) > now:
+            logger.info("Skipping voice %s (circuit breaker cooldown active).", voice_id)
+            return None
+
+        attempt_timeout = min(settings.tts_timeout_sec, self._ATTEMPT_TIMEOUT_CAP_SEC)
+
+        # 1) 일시 순단 대비 최대 2회 시도 (단, 1006 연결종료/타임아웃은 즉시 서킷브레이커로 우회)
         for attempt in range(2):
             try:
                 return await asyncio.wait_for(
                     self._synthesize_once(spoken, voice_id),
-                    timeout=settings.tts_timeout_sec,
+                    timeout=attempt_timeout,
                 )
             except Exception as exc:
+                err_msg = str(exc)
+                is_hard_drop = (
+                    isinstance(exc, asyncio.TimeoutError)
+                    or "1006" in err_msg
+                    or "ConnectionClosedBeforeAudio" in err_msg
+                )
                 logger.warning(
-                    "TTS synthesis failed (lang=%s, voice=%s, attempt=%d): %s",
+                    "TTS synthesis failed (lang=%s, voice=%s, attempt=%d, hard_drop=%s): %s",
                     lang,
                     voice_id,
                     attempt + 1,
+                    is_hard_drop,
                     exc,
                 )
+                if is_hard_drop:
+                    self._voice_cooldown_until[voice_id] = time.monotonic() + self._VOICE_COOLDOWN_SEC
+                    return None
                 if attempt == 0:
                     await asyncio.sleep(0.35)
 
@@ -152,7 +195,7 @@ class TTSService:
                 try:
                     chunk_bytes = await asyncio.wait_for(
                         self._synthesize_once(sentence, voice_id),
-                        timeout=settings.tts_timeout_sec,
+                        timeout=attempt_timeout,
                     )
                     merged.extend(chunk_bytes)
                 except Exception as exc:
@@ -169,8 +212,37 @@ class TTSService:
                 return bytes(merged)
         return None
 
+    async def _synthesize_google_http_mp3(self, spoken: str, lang: str) -> bytes | None:
+        """edge-tts WebSocket 장애 시 Google Translate HTTP TTS로 MP3 바이트를 합성한다."""
+        chunks = _chunk_text_for_http_tts(spoken, max_len=180)
+        if not chunks:
+            return None
+        tl = "vi" if lang == "vi" else "ko"
+        merged = bytearray()
+        try:
+            async with httpx.AsyncClient(timeout=4.5, trust_env=False) as client:
+                for chunk in chunks:
+                    resp = await client.get(
+                        "https://translate.googleapis.com/translate_tts",
+                        params={"ie": "UTF-8", "client": "tw-ob", "tl": tl, "q": chunk},
+                        headers={"User-Agent": "Mozilla/5.0"},
+                    )
+                    if resp.status_code != 200 or len(resp.content) <= 200:
+                        logger.warning(
+                            "Google HTTP TTS fallback failed (lang=%s, status=%s, bytes=%d)",
+                            lang,
+                            resp.status_code,
+                            len(resp.content),
+                        )
+                        return None
+                    merged.extend(resp.content)
+        except Exception as exc:
+            logger.warning("Google HTTP TTS fallback error (lang=%s): %s", lang, exc)
+            return None
+        return bytes(merged) if merged else None
+
     async def synthesize_real_base64(self, raw_text: str, lang: str = "ko") -> str | None:
-        """실제 뉴럴 MP3 data URI 합성을 시도하고, 성공 시 캐싱하며 실패 시 None을 반환한다."""
+        """실제 뉴럴 MP3 data URI 합성을 시도하고, 장애 시 HTTP MP3 폴백 후 성공 결과를 캐시한다."""
         spoken = clean_text_for_speech(raw_text, lang=lang)
         if not spoken:
             # 한글 병기만 제거되어 빈 문자열이 된 경우 원문(기호 정제)으로 1회 추가 시도
@@ -201,6 +273,14 @@ class TTSService:
                     result = f"data:audio/mpeg;base64,{b64}"
                     self._put_cached(cache_key, result)
                     break
+
+            if result is None and settings.tts_http_fallback:
+                fb_bytes = await self._synthesize_google_http_mp3(spoken, lang)
+                if fb_bytes:
+                    b64 = base64.b64encode(fb_bytes).decode("ascii")
+                    result = f"data:audio/mpeg;base64,{b64}"
+                    self._put_cached(cache_key, result)
+
             if not future.done():
                 future.set_result(result)
             return result

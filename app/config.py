@@ -79,10 +79,11 @@ class Settings:
     ollama_num_ctx: int = _parse_int("OLLAMA_NUM_CTX", 4096)
     ollama_num_predict: int = _parse_int("OLLAMA_NUM_PREDICT", 768)
 
-    # TTS (edge-tts, 로컬 VRAM 0GB)
+    # TTS (edge-tts — 로컬 VRAM 0GB, 장애 시 Google HTTP MP3 및 무음 WAV 자동 폴백)
     tts_voice_ko: str = os.getenv("TTS_VOICE_KO", "ko-KR-SunHiNeural")
     tts_voice_vi: str = os.getenv("TTS_VOICE_VI", "vi-VN-HoaiMyNeural")
     tts_timeout_sec: float = _parse_float("TTS_TIMEOUT_SEC", 15.0)
+    tts_http_fallback: bool = _parse_bool("TTS_HTTP_FALLBACK", True)
 
     # Data paths (CPU 인메모리 RAG & 가상 인력풀)
     data_dir: Path = BASE_DIR / "data"

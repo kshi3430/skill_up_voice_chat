@@ -22,6 +22,26 @@ if str(PROJECT_ROOT) not in sys.path:
 
 import numpy as np  # noqa: E402
 
+# CLI 인자를 app.* import보다 먼저 파싱해 --model / --whisper-model 등이 Settings에 즉시 반영되도록 함
+_PRE_PARSER = argparse.ArgumentParser(add_help=False)
+_PRE_PARSER.add_argument("--dry-run", action="store_true")
+_PRE_PARSER.add_argument("--model", type=str, default=None)
+_PRE_PARSER.add_argument("--whisper-model", type=str, default=None)
+_PRE_PARSER.add_argument("--whisper-device", type=str, default=None)
+_PRE_ARGS, _ = _PRE_PARSER.parse_known_args()
+if _PRE_ARGS.model:
+    os.environ["OLLAMA_MODEL"] = _PRE_ARGS.model
+if _PRE_ARGS.whisper_model:
+    os.environ["WHISPER_MODEL"] = _PRE_ARGS.whisper_model
+elif _PRE_ARGS.dry_run:
+    os.environ.setdefault("WHISPER_MODEL", "base")
+if _PRE_ARGS.whisper_device:
+    os.environ["WHISPER_DEVICE"] = _PRE_ARGS.whisper_device
+elif _PRE_ARGS.dry_run:
+    os.environ.setdefault("WHISPER_DEVICE", "cpu")
+if _PRE_ARGS.dry_run:
+    os.environ.setdefault("WHISPER_COMPUTE_TYPE", "int8")
+
 from app.config import settings  # noqa: E402
 from app.guardrail import enforce_safety_guardrail, extract_numbers, scan_risk_inputs  # noqa: E402
 from app.llm import llm_service  # noqa: E402
@@ -29,6 +49,7 @@ from app.prompts import build_translate_messages  # noqa: E402
 from app.rag import knowledge_base  # noqa: E402
 from app.schemas import VALID_DETECTED_CROPS, TermExplanation  # noqa: E402
 from app.stt import decode_audio_bytes, stt_service  # noqa: E402
+from app.tts import tts_service  # noqa: E402
 
 
 @dataclass(frozen=True)
@@ -403,6 +424,7 @@ async def _run_variant(mode: str, cases: tuple[GoldenCase, ...], dry_run: bool) 
         prompt_chars.append(len(prompt_str))
 
         t0 = time.perf_counter()
+        llm_error: str | None = None
         if dry_run:
             llm_out = case.mock_after if is_slim else case.mock_before
             assert llm_out is not None
@@ -410,25 +432,42 @@ async def _run_variant(mode: str, cases: tuple[GoldenCase, ...], dry_run: bool) 
             output_chars.append(len(raw_json))
             prompt_tokens.append(max(1, len(prompt_str) // 2))
             eval_tokens.append(max(1, len(raw_json) // 2))
-            # dry-run에서는 출력 토큰 길이에 비례한 가상 지연으로 파이프라인 비교 흐름 검증
             llm_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         else:
-            llm_out = await llm_service.chat_json(
-                messages=messages,
-                temperature=0.1,
-                num_ctx=2048 if is_slim else 4096,
-                num_predict=320 if is_slim else 768,
-            )
+            try:
+                llm_out = await llm_service.chat_json(
+                    messages=messages,
+                    temperature=0.1,
+                    num_ctx=2048 if is_slim else 4096,
+                    num_predict=450 if is_slim else 768,
+                )
+            except Exception as exc:
+                llm_out = {}
+                llm_error = f"{type(exc).__name__}: {exc}"
             llm_ms = round((time.perf_counter() - t0) * 1000.0, 1)
-            raw_json = json.dumps(llm_out, ensure_ascii=False)
+            raw_json = json.dumps(llm_out, ensure_ascii=False) if llm_out else ""
             output_chars.append(len(raw_json))
             m = llm_service.last_metrics
             prompt_tokens.append(int(m.get("prompt_tokens") or 0))
             eval_tokens.append(int(m.get("eval_tokens") or 0))
 
         latencies.append(llm_ms)
-        assembled = _assemble_response(case, llm_out, agri_hits, inferred_crop)
-        scores.append(_score_case(case, assembled))
+        if llm_error:
+            scores.append({
+                "case_id": case.case_id,
+                "crop_ok": False,
+                "num_ok": False,
+                "risk_ok": False,
+                "schema_ok": False,
+                "passed": False,
+                "reasons": [f"LLM JSON 실패 ({llm_error})"],
+                "json_ok": False,
+            })
+        else:
+            assembled = _assemble_response(case, llm_out, agri_hits, inferred_crop)
+            sc = _score_case(case, assembled)
+            sc["json_ok"] = True
+            scores.append(sc)
 
     return {
         "mode": mode,
@@ -443,6 +482,7 @@ async def _run_variant(mode: str, cases: tuple[GoldenCase, ...], dry_run: bool) 
         "num_acc": sum(1 for s in scores if s["num_ok"]) / len(scores) if scores else 0.0,
         "risk_acc": sum(1 for s in scores if s["risk_ok"]) / len(scores) if scores else 0.0,
         "schema_acc": sum(1 for s in scores if s["schema_ok"]) / len(scores) if scores else 0.0,
+        "json_valid": sum(1 for s in scores if s.get("json_ok", False)),
         "pass_count": sum(1 for s in scores if s["passed"]),
         "total_count": len(scores),
         "details": scores,
@@ -520,18 +560,44 @@ def _pct_delta(before: float, after: float) -> str:
     return f"{diff:+.1f}% 절감"
 
 
+async def _run_tts_benchmark() -> list[dict[str, Any]]:
+    samples = [
+        ("vi", "Ở hàng này, khi tỉa quả táo chỉ giữ lại 1 quả lớn nhất ở giữa và tỉa kỹ nhé."),
+        ("vi", "Pha loãng thuốc trừ sâu 500 lần để phun, nếu dính vào tay hãy rửa sạch trong 15 phút."),
+        ("vi", "Bạn ăn cơm chưa? Uống chút nước mát rồi nghỉ một lát nhé."),
+        ("ko", "농약이 손에 묻었습니다. 몇 분 동안 씻어야 합니까?"),
+    ]
+    tts_service.clear_cache()
+    results: list[dict[str, Any]] = []
+    for lang, txt in samples:
+        t0 = time.perf_counter()
+        uri1 = await tts_service.synthesize_real_base64(txt, lang=lang)
+        ms1 = round((time.perf_counter() - t0) * 1000.0, 1)
+        t1 = time.perf_counter()
+        uri2 = await tts_service.synthesize_real_base64(txt, lang=lang)
+        ms2 = round((time.perf_counter() - t1) * 1000.0, 3)
+        results.append({
+            "lang": lang,
+            "ok": bool(uri1),
+            "size_kb": round(len(uri1) / 1024.0, 1) if uri1 else 0.0,
+            "first_ms": ms1,
+            "cached_ms": ms2 if uri2 else -1.0,
+        })
+    return results
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="오늘밭 AI 최적화 전·후 품질/속도 비교 벤치마크")
     parser.add_argument("--dry-run", action="store_true", help="Ollama 없이 모의 응답으로 파이프라인/채점 검증")
     parser.add_argument("--skip-stt", action="store_true", help="STT beam_size 3 vs 1 비교 생략")
+    parser.add_argument("--include-tts", action="store_true", help="실제 한/베 TTS 합성·서킷브레이커·LRU 캐시 시간 측정")
+    parser.add_argument("--model", type=str, default=None, help="테스트할 Ollama 모델명 override")
+    parser.add_argument("--whisper-model", type=str, default=None, help="테스트할 Whisper 모델명 override")
+    parser.add_argument("--whisper-device", type=str, default=None, help="Whisper 디바이스 override (auto/cuda/cpu)")
     parser.add_argument("--cases", type=int, default=len(GOLDEN_CASES), help="실행할 테스트 케이스 수")
     args = parser.parse_args()
 
     selected = GOLDEN_CASES[: max(1, min(args.cases, len(GOLDEN_CASES)))]
-    if args.dry_run:
-        os.environ.setdefault("WHISPER_MODEL", "base")
-        os.environ.setdefault("WHISPER_DEVICE", "cpu")
-        os.environ.setdefault("WHISPER_COMPUTE_TYPE", "int8")
 
     print("=" * 72)
     print(f"오늘밭 AI 최적화 전·후 벤치마크 ({'DRY-RUN' if args.dry_run else 'LIVE OLLAMA'})")
@@ -573,7 +639,8 @@ def main() -> int:
     print("\n[2] 품질 무결성 채점표")
     for label, res in (("Before (7필드+매뉴얼)", before), ("After  (슬림 3/4필드+파이썬조립)", after)):
         print(
-            f"  {label}: 통과 {res['pass_count']}/{res['total_count']} | "
+            f"  {label}: JSON유효 {res['json_valid']}/{res['total_count']} | "
+            f"통과 {res['pass_count']}/{res['total_count']} | "
             f"작목 {res['crop_acc']*100:.0f}% | 숫자보존 {res['num_acc']*100:.0f}% | "
             f"위험감지 {res['risk_acc']*100:.0f}% | 스키마 {res['schema_acc']*100:.0f}%"
         )
@@ -595,6 +662,13 @@ def main() -> int:
             print(f"  디바이스: {stt_res['device']} ({stt_res['compute_type']})")
             print(f"  beam=3 : {stt_res['beam3_ms']:.1f}ms | \"{stt_res['beam3_text']}\"")
             print(f"  beam=1 : {stt_res['beam1_ms']:.1f}ms | \"{stt_res['beam1_text']}\" ({_pct_delta(stt_res['beam3_ms'], stt_res['beam1_ms'])})")
+
+    if args.include_tts:
+        print("\n[4] TTS 실측 (서킷브레이커·Google HTTP MP3 폴백·LRU 캐시)")
+        tts_rows = asyncio.run(_run_tts_benchmark())
+        for row in tts_rows:
+            status = f"성공 ({row['size_kb']:.1f}KB)" if row["ok"] else "실패"
+            print(f"  [{row['lang']}] 1차: {row['first_ms']:7.1f}ms {status} | 2차 캐시: {row['cached_ms']:.3f}ms")
 
     return 1 if failures else 0
 

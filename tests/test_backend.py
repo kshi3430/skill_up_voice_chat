@@ -24,6 +24,7 @@ os.environ.setdefault("WHISPER_MODEL", "base")
 os.environ.setdefault("WHISPER_DEVICE", "cpu")
 os.environ.setdefault("WHISPER_COMPUTE_TYPE", "int8")
 os.environ.setdefault("MAX_AUDIO_MB", "2")
+os.environ.setdefault("TTS_HTTP_FALLBACK", "false")
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
@@ -259,7 +260,37 @@ async def test_audio_and_api_integration() -> None:
         fallback_uri = await tts_service.synthesize_base64("테스트 음성", lang="vi")
         assert fallback_uri.startswith("data:audio/wav;base64,"), fallback_uri[:40]
         assert tts_service.cache_size() == 0
-    print("[PASS] 4. PyAV WebM/WAV 디코딩, 베트남어 TTS 정제·재시도·LRU 캐시 및 오프라인 무음 WAV 폴백")
+
+    # edge-tts 1006 연결 끊김 시 서킷브레이커 즉시 차단 + Google HTTP MP3 폴백 검증
+    tts_service.clear_cache()
+    drop_calls = 0
+
+    async def drop_1006(text: str, voice_id: str) -> bytes:
+        nonlocal drop_calls
+        drop_calls += 1
+        raise RuntimeError("ConnectionClosedBeforeAudio: close code 1006")
+
+    async def fake_google_mp3(spoken: str, lang: str) -> bytes:
+        assert lang == "vi" and "500" in spoken
+        return b"ID3-google-fallback-mp3"
+
+    from dataclasses import replace
+
+    with (
+        patch("app.tts.settings", replace(settings, tts_http_fallback=True)),
+        patch.object(tts_service, "_synthesize_once", side_effect=drop_1006),
+        patch.object(tts_service, "_synthesize_google_http_mp3", side_effect=fake_google_mp3),
+    ):
+        fb_uri = await tts_service.synthesize_real_base64("Pha 500 lần.", lang="vi")
+        assert fb_uri and fb_uri.startswith("data:audio/mpeg;base64,"), fb_uri
+        # 두 보이스 모두 1회씩만 시도하고 즉시 쿨다운 전환되어야 함(재시도 루프 없음)
+        assert drop_calls == 2, f"Expected immediate circuit break (2 calls), got {drop_calls}"
+        # 다른 문장 재호출 시 쿨다운 덕분에 edge-tts를 건너뛰고 즉시 Google 폴백으로 이동
+        fb_uri2 = await tts_service.synthesize_real_base64("Pha 500 lần nữa.", lang="vi")
+        assert fb_uri2 and fb_uri2.startswith("data:audio/mpeg;base64,"), fb_uri2
+        assert drop_calls == 2, f"Expected cooldown skip (still 2 calls), got {drop_calls}"
+    tts_service.clear_cache()
+    print("[PASS] 4. PyAV WebM/WAV 디코딩, 베트남어 TTS 정제·재시도·서킷브레이커·HTTP 폴백·LRU 캐시")
 
     # LLM 모킹 및 기본 설정 검증 (Ollama 미가동 샌드박스에서도 전체 API 스키마·흐름 검증)
     assert settings.ollama_model == "gemma3:12b", settings.ollama_model

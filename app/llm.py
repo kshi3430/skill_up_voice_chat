@@ -164,6 +164,7 @@ class LLMService:
             "keep_alive": settings.ollama_keep_alive,
             "options": {
                 "temperature": temperature,
+                "repeat_penalty": 1.1,
                 "num_ctx": active_ctx,
                 "num_predict": active_predict,
             },
