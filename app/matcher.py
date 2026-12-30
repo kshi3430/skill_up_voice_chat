@@ -73,16 +73,20 @@ class WorkerMatcher:
             if base_reason:
                 reason_parts.append(base_reason)
 
+            worker_name = str(w.get("name") or "가상 계절근로자").strip() or "가상 계절근로자"
+            experience = str(w.get("experience") or f"{crop} 농작업 보조").strip() or f"{crop} 농작업 보조"
+            reason_text = " · ".join(dict.fromkeys(reason_parts))[:120].strip() or "의성 농작업 조건 적합 후보"
+
             scored.append(
                 (
                     score,
                     RecommendedWorker(
                         worker_id=str(w["worker_id"]),
-                        name=str(w["name"]),
+                        name=worker_name,
                         match_score=score,
                         distance_km=dist,
-                        experience=str(w["experience"]),
-                        reason=" · ".join(dict.fromkeys(reason_parts))[:120],
+                        experience=experience,
+                        reason=reason_text,
                     ),
                 )
             )

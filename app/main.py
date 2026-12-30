@@ -51,6 +51,7 @@ logger = logging.getLogger(__name__)
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
+FRONTEND_DIST_DIR = BASE_DIR / "frontend" / "dist"
 
 
 class APIError(Exception):
@@ -255,8 +256,12 @@ def _coerce_slots(data: dict[str, Any], fallback: JobSlots | None = None) -> Job
     merged: dict[str, Any] = {}
     for field_name in REQUIRED_JOB_SLOTS:
         val = data.get(field_name)
-        if val is None or (isinstance(val, str) and not val.strip()):
+        if isinstance(val, str):
+            val = val.strip() or None
+        if val is None:
             val = base.get(field_name)
+        if isinstance(val, str):
+            val = val.strip() or None
         if field_name == "headcount" and val is not None:
             try:
                 val = int(float(str(val).replace("명", "").strip()))
@@ -264,14 +269,26 @@ def _coerce_slots(data: dict[str, Any], fallback: JobSlots | None = None) -> Job
                     val = None
             except ValueError:
                 val = base.get("headcount")
-        elif isinstance(val, str):
-            val = val.strip()
         merged[field_name] = val
     return JobSlots(**merged)
 
 
 @app.get("/")
 async def index() -> FileResponse:
+    frontend_index = FRONTEND_DIST_DIR / "index.html"
+    if frontend_index.is_file():
+        return FileResponse(
+            frontend_index,
+            headers={"Cache-Control": "no-cache, must-revalidate"},
+        )
+    return FileResponse(
+        STATIC_DIR / "index.html",
+        headers={"Cache-Control": "no-cache, must-revalidate"},
+    )
+
+
+@app.get("/console")
+async def debug_console() -> FileResponse:
     return FileResponse(
         STATIC_DIR / "index.html",
         headers={"Cache-Control": "no-cache, must-revalidate"},
@@ -350,22 +367,29 @@ async def translate_voice(
     raw_actions = llm_out.get("action_guide")
     action_guide = [str(a).strip() for a in raw_actions if str(a).strip()] if isinstance(raw_actions, list) else []
 
+    # Zod min(1) 계약 방어: term/meaning 둘 다 비어 있지 않도록 정제·보충
+    agri_meaning_map = {str(h.item["term"]).strip(): str(h.item["meaning_ko"]).strip() for h in agri_hits}
     raw_terms = llm_out.get("terms_explained")
     terms_explained: list[TermExplanation] = []
     if isinstance(raw_terms, list):
         for t in raw_terms:
-            if isinstance(t, dict) and str(t.get("term", "")).strip():
-                terms_explained.append(
-                    TermExplanation(
-                        term=str(t["term"]).strip(),
-                        meaning=str(t.get("meaning", "")).strip(),
-                    )
-                )
+            if not isinstance(t, dict):
+                continue
+            term = str(t.get("term") or "").strip()
+            meaning = str(t.get("meaning") or "").strip()
+            if not term:
+                continue
+            if not meaning:
+                meaning = agri_meaning_map.get(term, "")
+            if not meaning:
+                continue
+            terms_explained.append(TermExplanation(term=term, meaning=meaning))
     if not terms_explained and agri_hits:
         for h in agri_hits[:3]:
-            terms_explained.append(
-                TermExplanation(term=str(h.item["term"]), meaning=str(h.item["meaning_ko"]))
-            )
+            term = str(h.item.get("term") or "").strip()
+            meaning = str(h.item.get("meaning_ko") or "").strip()
+            if term and meaning:
+                terms_explained.append(TermExplanation(term=term, meaning=meaning))
 
     # 규칙 기반 안전 가드레일 (한글 수사 보정 + 강제 위험 트리거 + 번역문 숫자 보존 검증)
     llm_alert = llm_out.get("safety_alert") if isinstance(llm_out.get("safety_alert"), dict) else None
@@ -408,6 +432,7 @@ async def create_work_note(req: WorkNoteRequest) -> WorkNoteResponse:
     except LLMServiceError as exc:
         raise APIError(status_code=503, error_code="INTERNAL_ERROR", message=str(exc)) from exc
 
+    # Zod min(1) 계약 방어: text_ko와 text_vi가 모두 비어 있지 않도록 보완하고 최소 1개 보장
     tasks: list[WorkNoteTask] = []
     raw_tasks = llm_out.get("tasks")
     if isinstance(raw_tasks, list):
@@ -419,13 +444,25 @@ async def create_work_note(req: WorkNoteRequest) -> WorkNoteResponse:
                 step = int(step_val) if step_val is not None else idx
             except (ValueError, TypeError):
                 step = idx
-            tasks.append(
-                WorkNoteTask(
-                    step=step,
-                    text_ko=str(t.get("text_ko") or "").strip(),
-                    text_vi=str(t.get("text_vi") or "").strip(),
-                )
-            )
+            text_ko = str(t.get("text_ko") or "").strip()
+            text_vi = str(t.get("text_vi") or "").strip()
+            if not text_ko and not text_vi:
+                continue
+            if not text_ko:
+                text_ko = text_vi
+            if not text_vi:
+                text_vi = text_ko
+            tasks.append(WorkNoteTask(step=step, text_ko=text_ko, text_vi=text_vi))
+
+    if not tasks:
+        if msg_dicts:
+            first_msg = msg_dicts[0]
+            fb_ko = (first_msg.get("source_text") or first_msg.get("translated_text") or f"{crop_norm} 작업 진행").strip()
+            fb_vi = (first_msg.get("translated_text") or fb_ko).strip()
+        else:
+            fb_ko = f"{crop_norm} 현장 지시 내용 확인 및 작업 진행"
+            fb_vi = f"Xác nhận hướng dẫn và thực hiện công việc ({crop_norm})"
+        tasks.append(WorkNoteTask(step=1, text_ko=fb_ko, text_vi=fb_vi))
 
     def _str_list(key: str) -> list[str]:
         val = llm_out.get(key)
@@ -433,10 +470,10 @@ async def create_work_note(req: WorkNoteRequest) -> WorkNoteResponse:
             return []
         return [str(x).strip() for x in val if str(x).strip()]
 
-    title_ko = str(llm_out.get("title_ko") or f"{crop_norm} 농작업 지시").strip()
-    title_vi = str(llm_out.get("title_vi") or f"Hướng dẫn làm việc ({crop_norm})").strip()
-    done_ko = str(llm_out.get("done_criteria_ko") or "").strip()
-    done_vi = str(llm_out.get("done_criteria_vi") or "").strip()
+    title_ko = str(llm_out.get("title_ko") or f"{crop_norm} 농작업 지시").strip() or f"{crop_norm} 농작업 지시"
+    title_vi = str(llm_out.get("title_vi") or f"Hướng dẫn làm việc ({crop_norm})").strip() or f"Hướng dẫn làm việc ({crop_norm})"
+    done_ko = str(llm_out.get("done_criteria_ko") or "").strip() or "지정된 구역의 작업 지시를 모두 마치면 완료"
+    done_vi = str(llm_out.get("done_criteria_vi") or "").strip() or "Hoàn thành khi thực hiện xong toàn bộ hướng dẫn tại khu vực được giao"
 
     # 근로자 재확인용 베트남어 요약 음성 생성
     tts_parts = [title_vi]
@@ -534,4 +571,24 @@ async def job_request(
         reply_text=reply_text,
         reply_audio_base64=reply_audio_base64,
         recommended_workers=recommended_workers,
+    )
+
+
+@app.get("/{asset_path:path}", include_in_schema=False)
+async def serve_frontend_asset(asset_path: str) -> Response:
+    """frontend/dist 빌드 정적 자산 서빙 (경로 탈출 방지 및 /api/* 미매칭 시 JSON 404)."""
+    if asset_path.startswith("api/") or asset_path == "api" or not FRONTEND_DIST_DIR.is_dir():
+        return JSONResponse(
+            status_code=404,
+            content={"error_code": "NOT_FOUND", "message": "요청한 경로를 찾을 수 없습니다."},
+        )
+
+    dist_root = FRONTEND_DIST_DIR.resolve()
+    candidate = (dist_root / asset_path).resolve()
+    if candidate.is_relative_to(dist_root) and candidate.is_file():
+        return FileResponse(candidate)
+
+    return JSONResponse(
+        status_code=404,
+        content={"error_code": "NOT_FOUND", "message": "요청한 리소스를 찾을 수 없습니다."},
     )

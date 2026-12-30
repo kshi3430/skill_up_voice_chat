@@ -87,7 +87,12 @@ if ($Tunnel -eq "cloudflared") {
     Start-Process powershell -ArgumentList "-NoExit", "-Command", "ssh -o StrictHostKeyChecking=no -o PubkeyAuthentication=no -p 443 -R0:127.0.0.1:$Port free.pinggy.io"
 }
 
-Write-Host "`n오늘밭 AI 백엔드 서버 시작: http://${BindHost}:${Port}" -ForegroundColor Green
+Write-Host "`n오늘밭 AI 서버 시작: http://${BindHost}:${Port}" -ForegroundColor Green
 Write-Host "활성 모델: STT=$WhisperModel | LLM=$OllamaModel | TTS=edge-tts" -ForegroundColor Cyan
-Write-Host "모바일 테스트 UI: http://127.0.0.1:${Port}/" -ForegroundColor Green
+if (Test-Path ".\frontend\dist\index.html") {
+    Write-Host "정식 현장 통역 웹 UI: http://127.0.0.1:${Port}/" -ForegroundColor Green
+} else {
+    Write-Host "백엔드 테스트 콘솔 (frontend/dist 미빌드 폴백): http://127.0.0.1:${Port}/" -ForegroundColor Yellow
+}
+Write-Host "백엔드 단독 디버그 콘솔: http://127.0.0.1:${Port}/console" -ForegroundColor Cyan
 & .\.venv\Scripts\python.exe -m uvicorn app.main:app --host $BindHost --port $Port

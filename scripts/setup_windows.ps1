@@ -100,4 +100,24 @@ if (Get-Command cloudflared -ErrorAction SilentlyContinue) {
     Write-Host "cloudflared 미설치 (설치: winget install --id Cloudflare.cloudflared 또는 start_windows.ps1 -Tunnel pinggy 사용)" -ForegroundColor Yellow
 }
 
+Write-Host "=== 6. 프론트엔드(frontend/dist) 빌드 ===" -ForegroundColor Cyan
+if ((Test-Path ".\frontend\package.json") -and (Get-Command npm -ErrorAction SilentlyContinue)) {
+    Push-Location ".\frontend"
+    try {
+        npm ci --no-audit --no-fund
+        # 단일 포트(FastAPI :8000) 동일 출처 상대 경로(./api) 연동을 위해 '.'로 빌드
+        $prevApiBase = $env:VITE_API_BASE_URL
+        $env:VITE_API_BASE_URL = "."
+        npm run build
+        $env:VITE_API_BASE_URL = $prevApiBase
+        Write-Host "frontend/dist 빌드 완료 (http://127.0.0.1:8000/ 에서 정식 웹 UI 자동 서빙)." -ForegroundColor Green
+    } catch {
+        Write-Host "프론트엔드 빌드 중 오류 발생 (백엔드 단독 실행은 가능): $_" -ForegroundColor Yellow
+    } finally {
+        Pop-Location
+    }
+} elseif (Test-Path ".\frontend\package.json") {
+    Write-Host "npm(Node.js)이 설치되어 있지 않아 frontend/dist 빌드를 건너뜁니다. (정식 웹 통합 시 Node.js 22+ 설치 후 재실행)" -ForegroundColor Yellow
+}
+
 Write-Host "`n설정 완료! 실행하려면: .\scripts\start_windows.ps1" -ForegroundColor Green

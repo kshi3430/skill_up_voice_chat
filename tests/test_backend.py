@@ -226,8 +226,9 @@ async def test_audio_and_api_integration() -> None:
 
     # LLM 모킹 및 기본 설정 검증 (Ollama 미가동 샌드박스에서도 전체 API 스키마·흐름 검증)
     assert settings.ollama_model == "gemma3:12b", settings.ollama_model
-    assert settings.ollama_timeout_sec == 120.0, settings.ollama_timeout_sec
+    assert settings.ollama_timeout_sec == 42.0, settings.ollama_timeout_sec
     assert settings.ollama_num_ctx == 4096, settings.ollama_num_ctx
+    assert settings.ollama_num_predict == 768, settings.ollama_num_predict
     assert settings.cors_origins == ("*",), settings.cors_origins
 
     async def fake_health():
@@ -312,10 +313,14 @@ async def test_audio_and_api_integration() -> None:
             patch.object(tts_service, "_synthesize_once", side_effect=RuntimeError("Offline sandbox")),
             patch.object(stt_service, "transcribe_bytes", side_effect=spy_transcribe),
         ):
-            # 1. 루트 테스트 페이지 및 CORS 헤더
+            # 1. 루트 테스트 페이지, /console, 정적 자원 및 404 JSON 응답
             r_idx = await client.get("/")
             assert r_idx.status_code == 200 and "오늘밭 AI" in r_idx.text
+            r_con = await client.get("/console")
+            assert r_con.status_code == 200 and "오늘밭 AI" in r_con.text
             assert (await client.get("/static/app.js")).status_code == 200
+            r_missing = await client.get("/api/nonexistent")
+            assert r_missing.status_code == 404
 
             # 2. GET /api/health
             r_health = await client.get("/api/health", headers={"Origin": "http://localhost:5173"})
@@ -443,6 +448,45 @@ async def test_audio_and_api_integration() -> None:
                 )
                 assert r_to.status_code == 504
                 assert r_to.json()["error_code"] == "LLM_TIMEOUT"
+
+            # 8-2. Zod min(1) 방어 검증: 불완전 LLM 출력(빈 meaning, 빈 text_vi/done_criteria) 보정
+            async def incomplete_llm(messages, temperature=0.1):
+                sys_msg = messages[0]["content"]
+                if "오늘의 작업노트" in sys_msg:
+                    return {
+                        "title_ko": "적과 정리",
+                        "title_vi": "Tỉa quả",
+                        "tasks": [{"step": 1, "text_ko": "중심과 남기기", "text_vi": ""}],
+                        "done_criteria_ko": "",
+                        "done_criteria_vi": "",
+                    }
+                return {
+                    "normalized_ko": "적과 작업을 하세요.",
+                    "translated_text": "Hãy tỉa quả.",
+                    "korean_summary": "적과 작업",
+                    "action_guide": ["적과하기"],
+                    "terms_explained": [{"term": "적과", "meaning": ""}, {"term": "알수없음", "meaning": ""}],
+                    "safety_alert": {"is_risk": False, "category": "none"},
+                }
+
+            with patch.object(llm_service, "chat_json", side_effect=incomplete_llm):
+                r_z1 = await client.post(
+                    "/api/translate-voice",
+                    data={"speaker": "farmer", "crop": "사과", "text_override": "적과 하세요"},
+                )
+                assert r_z1.status_code == 200
+                for term_item in r_z1.json()["terms_explained"]:
+                    assert term_item["term"].strip() and term_item["meaning"].strip()
+
+                r_z2 = await client.post(
+                    "/api/work-note",
+                    json={"crop": "사과", "messages": [{"speaker": "farmer", "source_text": "적과 하세요", "translated_text": "Hãy tỉa quả."}]},
+                )
+                assert r_z2.status_code == 200
+                z2_body = r_z2.json()
+                assert len(z2_body["tasks"]) >= 1
+                assert z2_body["tasks"][0]["text_ko"].strip() and z2_body["tasks"][0]["text_vi"].strip()
+                assert z2_body["done_criteria_ko"].strip() and z2_body["done_criteria_vi"].strip()
 
     # 9. CUDA DLL 추론 오류 -> CPU int8 자동 폴백 확인
     if is_real_speech:

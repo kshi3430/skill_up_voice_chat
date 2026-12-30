@@ -108,7 +108,7 @@ class LLMService:
             "options": {"num_ctx": settings.ollama_num_ctx},
         }
         try:
-            async with httpx.AsyncClient(timeout=30.0, trust_env=False) as client:
+            async with httpx.AsyncClient(timeout=90.0, trust_env=False) as client:
                 resp = await client.post(url, json=payload)
                 resp.raise_for_status()
             logger.info("Ollama model '%s' warmed up (keep_alive=%s).", settings.ollama_model, settings.ollama_keep_alive)

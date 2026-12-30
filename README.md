@@ -1,10 +1,12 @@
-# 오늘밭 AI 백엔드 (`skill_up_voice_chat`)
+# 오늘밭 AI (`skill_up_voice_chat`)
 
-> 말로 통하고, 사고를 막고, 기록으로 남는 **의성군 특화 온프레미스 로컬 AI 음성대화 백엔드**
+> 말로 통하고, 사고를 막고, 기록으로 남는 **의성군 특화 온프레미스 로컬 AI 음성대화 서비스 (풀스택)**
 
-고령 농가와 외국인 계절근로자가 화면 입력 없이 **음성대화만으로** 일손을 요청하고, **경북·의성 사투리 및 농업 전문용어를 작업 행동 단위로 통역**하며, **농약·수치 이중 확인과 작업노트 자동 기록**까지 연결하는 FastAPI 기반 AI 모델 서빙 서버입니다.
+고령 농가와 외국인 계절근로자가 화면 입력 없이 **음성대화만으로** 일손을 요청하고, **경북·의성 사투리 및 농업 전문용어를 작업 행동 단위로 통역**하며, **농약·수치 이중 확인과 작업노트 자동 기록**까지 연결하는 서비스입니다.
 
-단일 GPU(**Windows / NVIDIA RTX A4000 VRAM 16GB**) 환경에서 외부 벡터DB나 클라우드 LLM API 없이 **로컬 STT(`faster-whisper`) + 로컬 LLM(`Ollama gemma3:12b`) + CPU 인메모리 하이브리드 RAG + 규칙 기반 안전 가드레일**로 동작합니다.
+* **백엔드 (`app/`)**: FastAPI + `faster-whisper` + `Ollama gemma3:12b` + CPU 인메모리 하이브리드 RAG + 규칙 기반 안전 가드레일 (Windows / NVIDIA RTX A4000 16GB 기준)
+* **프론트엔드 (`frontend/`)**: React + TypeScript + Vite 기반 정식 현장 통역·안전 확인·작업노트·일손 접수 웹 (상세 안내는 [frontend/README.md](frontend/README.md) 참고)
+* **디버그 콘솔 (`static/`)**: 백엔드 단독 텍스트/음성 테스트용 `/console` 페이지
 
 ---
 
@@ -81,9 +83,10 @@ skill_up_voice_chat/
 │   ├── gyeongbuk_dialect_agri.json  # 의성 4대 작목 용어·다의어·경북 사투리 사전 (Git 포함)
 │   ├── safety_manuals.json          # 농촌진흥청·농업인안전365 안전 매뉴얼 청크 (Git 포함)
 │   └── mock_workers.json            # 가상 계절근로자 인력풀 (시연용, Git 포함)
-├── static/              # 백엔드 단독 테스트 & 비상 시연용 모바일 반응형 웹 콘솔 (/)
+├── frontend/            # 정식 현장 통역 웹 (React + TypeScript + Vite, frontend/README.md)
+├── static/              # 백엔드 단독 테스트 & 비상 시연 콘솔 (/console)
 ├── scripts/
-│   ├── setup_windows.ps1            # Python 탐색, .venv, pip, .env 자동 마이그레이션, ollama pull
+│   ├── setup_windows.ps1            # Python 탐색, .venv, pip, .env 마이그레이션, ollama pull, frontend 빌드
 │   └── start_windows.ps1            # 포트 정리, 활성 모델/로컬 IP 표시, 터널, uvicorn 기동
 ├── tests/
 │   └── test_backend.py              # RAG·가드레일·폴백·설정·API 4종 통합 테스트
@@ -98,7 +101,7 @@ skill_up_voice_chat/
 
 ## 설치 및 실행 가이드
 
-### A. Windows PC (RTX A4000 16GB) — 신규 클론
+### A. Windows PC (RTX A4000 16GB) — 신규 클론 & 원클릭 통합 빌드
 ```powershell
 git clone https://github.com/kshi3430/skill_up_voice_chat.git
 cd skill_up_voice_chat
@@ -106,7 +109,7 @@ cd skill_up_voice_chat
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 .\scripts\setup_windows.ps1
 ```
-`setup_windows.ps1`이 Python(`3.12 → 3.11 → 3.10 → 3.13`) 탐색, `.venv` 생성, Windows용 CUDA/cuDNN 패키지(`nvidia-cublas-cu12`, `nvidia-cudnn-cu12`) 설치, `.env` 생성, `ollama pull gemma3:12b`까지 자동으로 수행합니다.
+`setup_windows.ps1`이 Python(`3.12 → 3.11 → 3.10 → 3.13`) 탐색, `.venv` 생성, Windows용 CUDA/cuDNN 패키지 설치, `.env` 생성, `ollama pull gemma3:12b`, 그리고 **`npm` 설치 시 `frontend/dist`(`VITE_API_BASE_URL=.`) 자동 빌드**까지 수행합니다.
 
 ### B. 기존 `skill_up_voice_chat` 클론 PC 업데이트
 ```powershell
@@ -114,28 +117,42 @@ cd skill_up_voice_chat
 git fetch origin
 git reset --hard origin/main
 
-# 레거시 .env가 남아 있으면 .env.legacy.bak으로 자동 백업 후 gemma3:12b 기본값으로 갱신
+# 레거시 .env 자동 마이그레이션 + 패키지 점검 + frontend/dist 재빌드
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 .\scripts\setup_windows.ps1
 ```
 > `.env`를 무조건 새 기본값으로 초기화하려면 `.\scripts\setup_windows.ps1 -ForceEnv`를 사용하세요.
 
-### C. 서버 실행
+### C. 실행 방법 1 (권장 — 단일 포트 통합 & 휴대폰 HTTPS 터널 시연)
+`frontend/dist`가 빌드되어 있으면 FastAPI 서버 하나가 **`/`(정식 현장 통역 웹)**, **`/console`(백엔드 디버그 콘솔)**, **`/api/*`(AI API)** 를 모두 서빙합니다.
+
 ```powershell
-# 1) 같은 네트워크(Wi-Fi/LAN) 팀원 프론트엔드 연동용 (기본)
+# 1) 로컬 실행 / 같은 네트워크(Wi-Fi/LAN) 팀원 연동용 (기본)
 .\scripts\start_windows.ps1
 
-# 2) 외부 HTTPS 시연 링크가 필요한 경우 (Cloudflare Tunnel)
+# 2) 휴대폰 마이크 및 외부 HTTPS 시연 (Cloudflare Tunnel)
 .\scripts\start_windows.ps1 -Tunnel cloudflared
 
 # 3) 학교/기관망에서 trycloudflare.com TLS 차단 시 (Pinggy SSH 터널)
 .\scripts\start_windows.ps1 -Tunnel pinggy
 ```
 * **방화벽**: 최초 실행 시 Windows 보안 경고 창이 뜨면 **액세스 허용**을 선택하세요.
-* **팀원(프론트엔드) 연동**: 콘솔에 출력된 `http://<로컬_IP>:8000` 주소를 프론트엔드 `.env`의 `VITE_API_BASE_URL`에 설정하세요.
-* **휴대폰 마이크 테스트**: `http://192.168.x.x`에서는 브라우저 정책상 마이크가 차단되므로 `-Tunnel cloudflared` 또는 `-Tunnel pinggy`로 출력된 **`https://...` 주소**를 사용하세요.
+* **휴대폰 마이크 테스트**: `http://192.168.x.x`에서는 브라우저 정책상 마이크가 차단되므로 `-Tunnel cloudflared` 또는 `-Tunnel pinggy`로 출력된 **`https://...` 주소** 하나로 웹과 마이크·API를 동시에 사용하세요.
 
-### D. 수동 실행 (macOS / Linux 포함)
+### D. 실행 방법 2 (프론트·백엔드 분리 개발 및 시연 모드)
+프론트엔드를 별도 개발 서버로 띄울 때는 [frontend/README.md](frontend/README.md) 절차에 따라 `frontend/`에서 실행합니다 (`http://localhost:5186`).
+
+```bash
+cd frontend
+npm ci
+# 시연 모드(예시 데이터) 실행
+npm run dev
+
+# 실서버 연결 시 frontend/.env.local에 아래 값 추가 후 재시작
+# VITE_API_BASE_URL=http://127.0.0.1:8000
+```
+
+### E. 백엔드 수동 실행 (macOS / Linux 포함)
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
@@ -162,9 +179,9 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000
 | `OLLAMA_BASE_URL` | `http://127.0.0.1:11434` | Ollama API 주소 |
 | `OLLAMA_MODEL` | `gemma3:12b` | 로컬 LLM 모델명 |
 | `OLLAMA_KEEP_ALIVE` | `-1` | VRAM 상시 로드 (`-1` = 언로드 방지) |
-| `OLLAMA_TIMEOUT_SEC` | `120` | Ollama 응답 타임아웃 (초) |
+| `OLLAMA_TIMEOUT_SEC` | `42` | Ollama 응답 타임아웃 (초, 프론트 45초 제한 이내) |
 | `OLLAMA_NUM_CTX` | `4096` | 컨텍스트 길이 한도 (16GB VRAM KV 캐시 보호) |
-| `OLLAMA_NUM_PREDICT` | `1024` | 단일 JSON 응답 최대 생성 토큰 수 |
+| `OLLAMA_NUM_PREDICT` | `768` | 단일 JSON 응답 최대 생성 토큰 수 |
 | `TTS_VOICE_KO` | `ko-KR-SunHiNeural` | 한국어 `edge-tts` 보이스 |
 | `TTS_VOICE_VI` | `vi-VN-HoaiMyNeural` | 베트남어 `edge-tts` 보이스 |
 | `TTS_TIMEOUT_SEC` | `15` | TTS 합성 타임아웃 (초, 초과 시 무음 WAV 폴백) |
