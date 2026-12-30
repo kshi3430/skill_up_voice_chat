@@ -6,7 +6,7 @@ import { Conversation, Safety } from './Conversation'
 import { Notes, Request } from './Records'
 import { empty, eraseAudio, forget, load, save, saveNote, stampEntry, storeAudio, type State } from './storage'
 import { useMic, usePlayer } from './voice'
-import { base, demo, health, job, summarize, translate } from './api'
+import { formatApiBaseLabel, getApiBase, health, isDemo, job, setApiBase, summarize, translate } from './api'
 
 const pages = [
   { id: 'talk', label: '현장 통역', icon: Languages },
@@ -27,8 +27,10 @@ export default function App() {
   const [error, warn] = useState('')
   const [storageError, storageWarn] = useState('')
   const [server, setServer] = useState<Health | 'wait' | 'offline'>('wait')
+  const [serverInput, setServerInput] = useState(() => getApiBase())
   const results = useRef<HTMLDivElement>(null)
   const player = usePlayer(warn)
+  const demoMode = isDemo()
   const { crop, messages, notes, turns, autoplay } = state
   const entries = messages.filter(m => m.crop === crop)
   const currentJob = turns.at(-1)?.value
@@ -37,12 +39,25 @@ export default function App() {
   const mic = useMic(blob => isJob ? requestWorkers(blob) : talk(speaker, false, blob), warn, player.stop)
   const locked = !!busy || mic.phase !== 'idle' || !!pending
   const ready = typeof server === 'object' && server.status === 'ok' && Object.values(server.models).every(s => s === 'ready')
-  const status = demo ? '시연 모드' : ready ? '서버 연결됨' : server === 'offline' ? '연결 실패' : server === 'wait' ? '연결 중' : '모델 준비 중'
+  const status = demoMode ? '시연 모드' : ready ? '서버 연결됨' : server === 'offline' ? '연결 실패' : server === 'wait' ? '연결 중' : '모델 준비 중'
   function checkServer() {
+    if (isDemo()) {
+      setServer('wait')
+      return
+    }
     setServer('wait')
     health().then(setServer).catch(() => setServer('offline'))
   }
-  useEffect(() => { if (!demo) checkServer() }, [])
+  function applyServerUrl(next: string | null) {
+    setApiBase(next)
+    setServerInput(getApiBase())
+    if (isDemo()) {
+      setServer('wait')
+    } else {
+      checkServer()
+    }
+  }
+  useEffect(() => { if (!demoMode) checkServer() }, [])
   useEffect(() => {
     if (state === savedNoteState.current) {
       savedNoteState.current = null
@@ -93,10 +108,10 @@ export default function App() {
     received(entry.key, value.audio_base64)
     showResults()
   }
-  function talk(who: Speaker, risk = false, audio?: Blob) {
+  function talk(who: Speaker, risk = false, audio?: Blob, textInput?: string) {
     setSpeaker(who)
     void run('통역하는 중', async () => {
-      const value = await translate(crop, who, entries.map(e => e.value), audio, risk)
+      const value = await translate(crop, who, entries.map(e => e.value), audio, risk, textInput)
       if (needsCheck(value)) hold(value)
       else deliver(value)
     })
@@ -117,9 +132,9 @@ export default function App() {
       if (autoplay) void player.play(item.key, value.tts_summary_base64)
     })
   }
-  function requestWorkers(audio?: Blob) {
+  function requestWorkers(audio?: Blob, textInput?: string) {
     void run('요청 확인 중', async () => {
-      const value = await job(currentJob?.updated_slots ?? null, audio)
+      const value = await job(currentJob?.updated_slots ?? null, audio, textInput)
       const next = { ...stampEntry(), value }
       patch({ turns: [...turns, next] })
       received(next.key, value.reply_audio_base64)
@@ -153,7 +168,7 @@ export default function App() {
           <p.icon size={21}/>{p.label}
         </button>)}</nav>
       <div className="row utilities">
-        <button className={'status ' + (!demo && !ready ? 'offline' : '')} onClick={() => open('settings')} disabled={locked}><i/>{status}</button>
+        <button className={'status ' + (!demoMode && !ready ? 'offline' : '')} onClick={() => open('settings')} disabled={locked}><i/>{status}</button>
         <button className="icon" aria-label="설정" onClick={() => open('settings')} disabled={locked}><Settings size={23}/></button>
       </div>
     </div></header>
@@ -177,14 +192,15 @@ export default function App() {
         feedback={(key, feedback) => patch({ notes: notes.map(n => n.key === key ? { ...n, feedback } : n) })}/> :
         <>
           <div className="workspace">
-            <Station mic={mic} speaker={speaker} busy={busy} job={isJob} complete={isJob && complete} example={demo}
+            <Station mic={mic} speaker={speaker} busy={busy} job={isJob} complete={isJob && complete} example={demoMode}
+              onSendText={text => isJob ? requestWorkers(undefined, text) : talk(speaker, false, undefined, text)}
               choose={who => { player.stop(); setSpeaker(who); warn('') }}/>
             <div className="results" ref={results}>
               {isJob ? <Request turns={turns} player={player} locked={locked}/> :
                 <Conversation entries={entries} player={player} locked={locked} finish={finish} reset={() => open('clear')}/>}
               <button className="back" disabled={locked} onClick={() => window.scrollTo(0, 0)}><ArrowUp size={18}/>마이크로 돌아가기</button>
             </div>
-            {demo && <div className="examples">
+            {demoMode && <div className="examples">
               <b><CirclePlay size={21}/>예시로 체험하기</b>
               {isJob ? complete ? <button disabled={locked} onClick={() => open('reset')}><RotateCcw size={18}/>다시 접수하기</button> :
                 <button disabled={locked} onClick={() => requestWorkers()}><MessageCircle size={18}/>{turns.length ? '시간·숙련도 답하기' : '사과밭 3명 요청하기'}</button> :
@@ -200,12 +216,19 @@ export default function App() {
     {pending && <Safety message={pending} discard={() => hold(null)} confirm={() => deliver(pending)}/>}
     {popup === 'settings' && <Modal title="설정" close={() => setPopup(null)}>
       <h3>{status}</h3>
-      {demo ? <p>마이크는 녹음을 연습할 때 사용해요. 녹음은 전송하지 않고 정해진 예시를 보여 드려요. 실제 통역은 로컬 AI 서버를 연결하면 사용할 수 있어요.</p> :
-        <>
-          <p>{base}</p>
-          {typeof server === 'object' && <div className="models">{Object.entries(server.models).map(([name, model]) => <span key={name}>{name.toUpperCase()} · {model}</span>)}</div>}
-          <button className="outline" onClick={checkServer} disabled={server === 'wait'}><RefreshCw size={18}/>연결 다시 확인</button>
-        </>}
+      <p>{formatApiBaseLabel()}</p>
+      {!demoMode && typeof server === 'object' && <div className="models">{Object.entries(server.models).map(([name, model]) => <span key={name}>{name.toUpperCase()} · {model}</span>)}</div>}
+      <div className="serverEditor">
+        <div className="serverPresets">
+          <button type="button" className="outline" onClick={() => applyServerUrl('.')}>현재 접속 서버</button>
+          <button type="button" className="outline" onClick={() => applyServerUrl('http://127.0.0.1:8000')}>로컬 PC (8000)</button>
+        </div>
+        <div className="serverInputRow">
+          <input type="text" value={serverInput} placeholder="예: . 또는 http://127.0.0.1:8000" aria-label="AI 서버 주소" onChange={e => setServerInput(e.target.value)} />
+          <button type="button" className="primary" onClick={() => applyServerUrl(serverInput)}>적용</button>
+        </div>
+      </div>
+      {!demoMode && <button className="outline wide" onClick={checkServer} disabled={server === 'wait'}><RefreshCw size={18}/>연결 다시 확인</button>}
       <h3>이 기기의 기록</h3>
       <p>작목별 대화, 작업노트, 일손 요청과 합성 음성이 현재 브라우저에 저장돼요. 녹음 원본은 저장하지 않아요.</p>
       <button className="outline wide" onClick={() => open('erase')}>저장된 기록 모두 지우기</button>

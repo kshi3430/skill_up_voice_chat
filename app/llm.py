@@ -76,7 +76,7 @@ class LLMService:
     async def check_health(self) -> dict[str, Any]:
         url = f"{settings.ollama_base_url}/api/tags"
         try:
-            async with httpx.AsyncClient(timeout=3.0, trust_env=False) as client:
+            async with httpx.AsyncClient(timeout=2.0, trust_env=False) as client:
                 resp = await client.get(url)
                 resp.raise_for_status()
                 data = resp.json()

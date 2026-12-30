@@ -74,7 +74,7 @@ class Settings:
     ollama_base_url: str = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
     ollama_model: str = os.getenv("OLLAMA_MODEL", "gemma3:12b")
     ollama_keep_alive: int | str = _parse_keep_alive("OLLAMA_KEEP_ALIVE", -1)
-    ollama_timeout_sec: float = _parse_float("OLLAMA_TIMEOUT_SEC", 42.0)
+    ollama_timeout_sec: float = _parse_float("OLLAMA_TIMEOUT_SEC", 55.0)
     ollama_num_ctx: int = _parse_int("OLLAMA_NUM_CTX", 4096)
     ollama_num_predict: int = _parse_int("OLLAMA_NUM_PREDICT", 768)
 

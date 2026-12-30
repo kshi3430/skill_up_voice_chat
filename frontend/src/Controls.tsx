@@ -1,5 +1,5 @@
-import { useEffect, useRef, type ReactNode } from 'react'
-import { ArrowLeftRight, Mic as MicIcon, Volume2, Square, X, LoaderCircle, AudioLines, Check, ChevronDown, Sprout } from 'lucide-react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { ArrowLeftRight, Mic as MicIcon, Volume2, Square, X, LoaderCircle, AudioLines, Check, ChevronDown, SendHorizontal, Sprout } from 'lucide-react'
 import kr from 'flag-icons/flags/4x3/kr.svg'
 import vi from 'flag-icons/flags/4x3/vn.svg'
 import { crops, type Crop, type Speaker } from './contracts'
@@ -58,23 +58,37 @@ function Wave() {
     <i key={i} style={{ height, animationDelay: -i * 0.13 + 's' }}/>)}</span>
 }
 
-export function Station({ mic, speaker, choose, busy, job, complete, example }: {
+export function Station({ mic, speaker, choose, busy, job, complete, example, onSendText }: {
   mic: Mic, speaker: Speaker, choose: (s: Speaker) => void, busy: string,
-  job: boolean, complete: boolean, example: boolean
+  job: boolean, complete: boolean, example: boolean, onSendText: (text: string) => void
 }) {
   const farmer = job || speaker === 'farmer'
   const held = mic.phase === 'recording'
   const waiting = !!busy || mic.phase === 'finishing'
   const locked = !!busy || mic.phase !== 'idle'
+  const [draft, setDraft] = useState('')
   const who = farmer ? '농가' : '근로자'
   const title = complete ? '요청서가 완성됐어요' : busy || (held ? '듣고 있어요' :
     mic.phase === 'permission' ? '마이크 연결 중' : '누르고 말하세요')
   const detail = complete ? '가상 추천 인력을 확인해 주세요' : held ? '다 말하면 손을 떼세요' :
-    waiting ? '잠시만 기다려 주세요' : job ? '필요한 일손을 말씀해 주세요' :
+    waiting ? '잠시만 기다려 주세요' : job ? '필요한 일손을 말씀하거나 채팅으로 보내세요' :
       farmer ? '손을 떼면 베트남어로 통역해요' : 'Nhấn giữ để nói, thả ra để dịch'
+  const chatPlaceholder = complete
+    ? '접수가 완료되었어요'
+    : job
+      ? '채팅으로 일손 요청 (예: 내일 사과밭 3명)'
+      : farmer
+        ? '채팅으로 작업 지시 입력 (사투리 가능)'
+        : 'Nhập tin nhắn bằng tiếng Việt...'
   const pointer = useRef<number | null>(null)
   const key = useRef('')
   function toggle() { choose(farmer ? 'worker' : 'farmer') }
+  function submitChat(text: string) {
+    const cleaned = text.trim()
+    if (!cleaned || locked || complete) return
+    setDraft('')
+    onSendText(cleaned)
+  }
   return <section className={'station' + (held ? ' recording' : '')} aria-label={job ? '음성 접수' : '양방향 통역'}>
     {job ? <div className="jobLang"><Flag farmer/> 한국어로 요청</div> :
       <div className="languages" role="group" aria-label="말하는 사람 선택">
@@ -130,5 +144,28 @@ export function Station({ mic, speaker, choose, busy, job, complete, example }: 
         {example && !locked && !complete && <small>시연 중에는 예시 음성으로 답해요</small>}
       </div>
     </div>
+    <form className="chatForm" onSubmit={e => { e.preventDefault(); submitChat(draft) }}>
+      <input
+        type="text"
+        className="chatInput"
+        value={draft}
+        disabled={locked || complete}
+        placeholder={chatPlaceholder}
+        aria-label="채팅 메시지 입력"
+        onChange={e => setDraft(e.target.value)}
+        onKeyDown={e => {
+          if (e.key === 'Enter' && e.nativeEvent.isComposing) e.preventDefault()
+        }}
+      />
+      <button
+        type="submit"
+        className="chatSend"
+        disabled={locked || complete || !draft.trim()}
+        aria-label="채팅 전송"
+      >
+        <SendHorizontal size={18}/>
+        <span>전송</span>
+      </button>
+    </form>
   </section>
 }

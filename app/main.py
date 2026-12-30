@@ -124,6 +124,14 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.middleware("http")
+async def add_private_network_access_header(request: Request, call_next):
+    """Chrome Private Network Access(PNA) 정책으로 로컬 IP 호출이 차단되지 않도록 응답 헤더 허용."""
+    response = await call_next(request)
+    response.headers["Access-Control-Allow-Private-Network"] = "true"
+    return response
+
 if STATIC_DIR.is_dir():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 

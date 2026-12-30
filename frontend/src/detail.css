@@ -7,7 +7,13 @@ dialog h3 { margin-top: 21px; }
 dialog p { margin: 10px 0 20px; color: #42564a; line-height: 1.6; font-size: 1.08rem; }
 .actions { justify-content: flex-end; margin-top: 18px; }
 .actions button:last-child { flex: 1; }
-.models { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 20px; color: var(--deep); font-weight: 680; }
+.models { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; color: var(--deep); font-weight: 680; }
+.serverEditor { display: grid; gap: 8px; margin-bottom: 14px; }
+.serverPresets { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.serverPresets .outline { min-height: 42px; padding: 8px 10px; font-size: .9rem; }
+.serverInputRow { display: flex; gap: 8px; }
+.serverInputRow input { flex: 1; min-width: 0; padding: 0 12px; border: 1px solid #cedad1; border-radius: 12px; font-size: .92rem; cursor: text; }
+.serverInputRow .primary { min-height: 44px; padding: 8px 16px; font-size: .95rem; }
 .danger { width: min(94%, 565px); }
 .danger h2, .danger h3:first-child, .riskLine, .storage { color: var(--red); }
 .danger p { margin: 7px 0; color: inherit; }
@@ -108,13 +114,16 @@ dialog p { margin: 10px 0 20px; color: #42564a; line-height: 1.6; font-size: 1.0
   .autoplay i { height: 24px; width: 40px; }
   .autoplay i::before { width: 16px; }
   .autoplay[aria-checked=true] i::before { transform: translateX(16px); }
-  .station { height: clamp(445px, 116vw, 565px); padding: 20px 5% 0; flex: none; }
+  .station { height: clamp(470px, 122vw, 590px); padding: 18px 4% 14px; flex: none; }
   .languages { grid-template-columns: 1fr 42px 1fr; }
   .lang { height: 67px; border-radius: 13px; font-size: 1rem; }
   .lang small { font-size: .85rem; }
   .lang .selected { display: none; }
   .switcher svg { width: 20px; }
-  .voiceBlock { padding-bottom: clamp(75px, 21vw, 124px); }
+  .voiceBlock { padding-bottom: 10px; }
+  .chatForm { padding: 6px; gap: 6px; border-radius: 14px; }
+  .chatInput { height: 40px; padding: 0 9px; font-size: .92rem; }
+  .chatSend { height: 40px; min-height: 40px; padding: 0 12px; font-size: .9rem; }
   .mic { --diameter: clamp(110px, 30vw, 140px); box-shadow: 0 7px 17px #00663d23, 0 0 0 10px #caead4, 0 0 0 20px #deefde; }
   .voiceRow { margin-top: 12px; gap: 31px; }
   .wave { max-width: 23%; }
@@ -180,7 +189,7 @@ dialog p { margin: 10px 0 20px; color: #42564a; line-height: 1.6; font-size: 1.0
   .panelHead { min-height: 62px; padding-block: 9px; }
   .panelFoot { padding-block: 12px 15px; }
   .utterance { padding-block: 17px; }
-  .voiceBlock { padding-bottom: min(10vw, 122px); }
+  .voiceBlock { padding-bottom: 10px; }
   .voiceRow { margin-top: 15px; }
   .prompt { margin-top: 40px; }
   .mic { --diameter: 132px; }

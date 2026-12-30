@@ -96,13 +96,52 @@ export async function noteExample(crop: Crop, messages: Message[]) {
   })
 }
 
-export async function jobExample(slots: Slots | null) {
+export async function translateTextExample(crop: Crop, speaker: Speaker, textInput: string) {
+  await delay()
+  const farmer = speaker === 'farmer'
+  const lowered = textInput.toLowerCase()
+  const isRisk = /(농약|살충제|제초제|희석|살포|예초기|사다리|폭염|어지러|구토|손에 묻|thuốc|pha loãng|dính vào tay|chóng mặt|\d+\s*(?:배|ml|l|g|kg|분|도|%))/.test(lowered)
+  const detected = isRisk ? [textInput.match(/\d+\s*(?:배|ml|mL|L|g|kg|분|시간|도|%)/)?.[0] || '안전 확인'].filter(Boolean) : []
+  return messageSchema.parse({
+    message_id: 'msg_txt_' + Date.now(),
+    speaker,
+    source_lang: farmer ? 'ko' : 'vi',
+    target_lang: farmer ? 'vi' : 'ko',
+    source_text: textInput,
+    translated_text: farmer
+      ? `[시연 번역 · ${crop}] ${textInput}`
+      : `[시연 한국어 번역 · ${crop}] ${textInput}`,
+    korean_summary: textInput,
+    action_guide: [textInput],
+    terms_explained: [],
+    safety_alert: isRisk
+      ? {
+          is_risk: true,
+          category: 'pesticide',
+          detected_values: detected,
+          warning_ko: '위험 키워드 또는 수치가 감지됐어요. 원문과 통역문을 함께 확인하세요.',
+          warning_target: 'Phát hiện từ khóa/con số cần kiểm tra an toàn trước khi làm.',
+          require_confirm: true,
+        }
+      : {
+          is_risk: false,
+          category: 'none',
+          detected_values: [],
+          warning_ko: '',
+          warning_target: '',
+          require_confirm: false,
+        },
+    audio_base64: '',
+  })
+}
+
+export async function jobExample(slots: Slots | null, customTranscript?: string) {
   await delay()
   const done = !!slots
   const tomorrow = new Date()
   tomorrow.setDate(tomorrow.getDate() + 1)
   return jobSchema.parse({
-    transcript: done ? '아침 8시부터 오후 5시까지, 숙련자로 부탁해요.' : '내일 안계면 사과밭에 세 명 보내줘.',
+    transcript: customTranscript?.trim() || (done ? '아침 8시부터 오후 5시까지, 숙련자로 부탁해요.' : '내일 안계면 사과밭에 세 명 보내줘.'),
     updated_slots: slots ? { ...slots, work_time: '08:00 ~ 17:00', experience_level: '숙련자' } : {
       date: '내일 (' + (tomorrow.getMonth() + 1) + '월 ' + tomorrow.getDate() + '일)',
       location: '의성군 안계면', crop: '사과', headcount: 3, work_time: null, experience_level: null,

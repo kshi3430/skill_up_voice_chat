@@ -226,7 +226,7 @@ async def test_audio_and_api_integration() -> None:
 
     # LLM 모킹 및 기본 설정 검증 (Ollama 미가동 샌드박스에서도 전체 API 스키마·흐름 검증)
     assert settings.ollama_model == "gemma3:12b", settings.ollama_model
-    assert settings.ollama_timeout_sec == 42.0, settings.ollama_timeout_sec
+    assert settings.ollama_timeout_sec == 55.0, settings.ollama_timeout_sec
     assert settings.ollama_num_ctx == 4096, settings.ollama_num_ctx
     assert settings.ollama_num_predict == 768, settings.ollama_num_predict
     assert settings.cors_origins == ("*",), settings.cors_origins
@@ -333,6 +333,7 @@ async def test_audio_and_api_integration() -> None:
             r_health = await client.get("/api/health", headers={"Origin": "http://localhost:5173"})
             assert r_health.status_code == 200
             assert r_health.headers.get("access-control-allow-origin") == "*"
+            assert r_health.headers.get("access-control-allow-private-network") == "true"
             h_body = r_health.json()
             assert h_body["status"] == "ok" and set(h_body["models"].keys()) == {"stt", "llm", "tts"}
 
